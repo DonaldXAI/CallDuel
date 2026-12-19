@@ -18,8 +18,6 @@ import {
   useCherryShare,
 } from "@cherrydotfun/miniapp-sdk/react";
 import { withAppReference, withTransactionLabel } from "@cherrydotfun/miniapp-sdk/solana";
-import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { APP_ID, PRIVACY_URL, STAKE_LAMPORTS, TERMS_URL } from "@/lib/cherry";
 import { api, restoreSessionToken, setSessionToken } from "@/lib/api-client";
 import { copyFor } from "@/lib/i18n";
@@ -82,7 +80,10 @@ type BoardRow = {
   bestMs: number | null;
 };
 
-type Screen = "home" | "play" | "duel" | "settings";
+type Screen = "home" | "play" | "duel" | "live" | "ranks" | "profile";
+type DuelMode = "free" | "ranked";
+
+const RUN_LIMIT_MS = 120_000;
 
 function duelPathId(initialDuelId?: string) {
   if (initialDuelId) return initialDuelId;
@@ -91,13 +92,39 @@ function duelPathId(initialDuelId?: string) {
   return match?.[1] ?? null;
 }
 
-function countdown(expiresAt: string | null) {
+function remainingMs(expiresAt: string | null) {
   if (!expiresAt) return null;
-  const ms = new Date(expiresAt).getTime() - Date.now();
-  if (ms <= 0) return "Expired";
-  const hours = Math.floor(ms / 3_600_000);
-  const minutes = Math.floor((ms % 3_600_000) / 60_000);
-  return hours > 0 ? `${hours}h ${minutes}m left` : `${minutes}m left`;
+  return new Date(expiresAt).getTime() - Date.now();
+}
+
+function countdown(expiresAt: string | null) {
+  const ms = remainingMs(expiresAt);
+  if (ms === null) return null;
+  if (ms <= 0) return "00:00";
+  const total = Math.floor(ms / 1000);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  if (hours > 0) return `${hours}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+}
+
+function formatRunClock(ms: number) {
+  const clamped = Math.max(0, ms);
+  const minutes = Math.floor(clamped / 60_000);
+  const seconds = Math.floor((clamped % 60_000) / 1000);
+  const tenths = Math.floor((clamped % 1000) / 100);
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}.${tenths}`;
+}
+
+function winStreak(mine: DuelView[], userKey: string) {
+  let streak = 0;
+  for (const duel of mine) {
+    if (duel.kind === "practice" || duel.status !== "done") continue;
+    if (duel.tie || duel.winnerKey !== userKey) break;
+    streak += 1;
+  }
+  return streak;
 }
 
 const sol = (lamports: number) => `${(lamports / 1_000_000_000).toFixed(2)} SOL`;
@@ -127,11 +154,13 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
   const [active, setActive] = useState<DuelView | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [ageOk, setAgeOk] = useState(false);
+  const [mode, setMode] = useState<DuelMode>("free");
   const [pay, setPay] = useState<null | { duelId: string; kind: "create" | "join"; treasury: string }>(null);
   const [paying, setPaying] = useState(false);
   const [nowTick, setNowTick] = useState(0);
   const linkedId = blink?.route?.match(/\/duel\/([^/?]+)/)?.[1] || duelPathId(initialDuelId);
   const openedLink = useRef<string | null>(null);
+  const refreshedDone = useRef<string | null>(null);
 
   useEffect(() => {
     applyCherryContextToDocument({ locale: display.locale, colorScheme: display.colorScheme ?? "dark" });
@@ -237,15 +266,25 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
   }, [user, linkedId]);
 
   useEffect(() => {
+    const timer = window.setInterval(() => setNowTick((value) => value + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
     if (screen !== "duel" || !active) return;
     const timer = window.setInterval(() => {
-      setNowTick((value) => value + 1);
       api<{ duel: DuelView }>(`/api/duels/${active.id}`)
-        .then((body) => setActive(body.duel))
+        .then((body) => {
+          setActive(body.duel);
+          if (body.duel.status === "done" && refreshedDone.current !== body.duel.id) {
+            refreshedDone.current = body.duel.id;
+            void refresh();
+          }
+        })
         .catch(() => undefined);
     }, 1500);
     return () => window.clearInterval(timer);
-  }, [screen, active]);
+    }, [screen, active?.id, refresh]);
 
   const pad = {
     paddingTop: display.safeArea ? display.safeArea.top + 12 : undefined,
@@ -380,21 +419,62 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
     }
   }
 
-  const safeClass = "mx-auto flex min-h-dvh w-full max-w-[430px] flex-col px-4 pb-[max(16px,env(safe-area-inset-bottom))] pt-[max(12px,env(safe-area-inset-top))]";
+  const safeClass = "mx-auto flex min-h-dvh w-full max-w-[430px] flex-col overflow-x-hidden px-3";
+  const showNav = Boolean(user) && screen !== "play";
+  const liveCount = mine.filter((duel) => duel.status === "live" || duel.status === "open").length + open.length;
+  const streak = user ? winStreak(mine, user.userKey) : 0;
+
+  function openDuel(duel: DuelView) {
+    setActive(duel);
+    openedLink.current = duel.id;
+    window.history.replaceState(null, "", `/duel/${duel.id}`);
+    setScreen(duel.yourMs === null && (duel.status === "live" || duel.status === "practice") && (duel.creatorKey === user?.userKey || duel.opponentKey === user?.userKey) ? "play" : "duel");
+  }
+
+  function goTab(next: Screen) {
+    setNotice(null);
+    window.history.replaceState(null, "", "/");
+    setScreen(next);
+    void refresh();
+  }
 
   if (blocked) {
     return (
       <main className={safeClass} style={pad}>
-        <h1 className="text-2xl font-semibold">{copy.blockedTitle}</h1>
+        <h1 className="font-display pt-6 text-2xl font-bold">{copy.blockedTitle}</h1>
         <p className="mt-3 text-sm text-muted-foreground">{copy.blockedBody}</p>
       </main>
     );
   }
 
   return (
-    <main className={safeClass} style={pad}>
+    <main
+      className={`${safeClass} ${showNav ? "pb-[calc(76px+env(safe-area-inset-bottom))]" : "pb-[max(12px,env(safe-area-inset-bottom))]"} pt-[max(8px,env(safe-area-inset-top))]`}
+      style={pad}
+    >
+      <header className="sticky top-0 z-30 -mx-3 mb-3 border-b border-white/8 bg-[#07090d]/88 px-3 py-2 backdrop-blur-md">
+        <div className="flex items-center gap-2">
+          <p className="font-display text-[15px] font-bold tracking-[0.14em]">
+            <span className="text-white">CALL</span>
+            <span className="text-lime">DUEL</span>
+          </p>
+          <span className="ml-auto inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
+            <span className="live-dot size-1.5 rounded-full bg-lime" />
+            <span className="num text-cyan">{liveCount}</span>
+            <span>live</span>
+          </span>
+          {user && (
+            <button type="button" className="glass flex min-h-9 max-w-[46%] items-center gap-1.5 rounded-full px-1.5 py-1" onClick={() => goTab("profile")}>
+              <Avatar url={user.avatarUrl} name={user.displayName} tone="lime" size="sm" />
+              <span className="min-w-0 truncate text-xs font-medium">{user.handle ? `@${user.handle}` : user.displayName}</span>
+              <span className="num rounded-full bg-lime/15 px-1.5 text-[10px] font-bold text-lime">{streak}W</span>
+            </button>
+          )}
+        </div>
+      </header>
+
       {shownNotice && (
-        <p role="status" className="mb-3 rounded-2xl bg-card px-3 py-2 text-sm">
+        <p role="status" className="glass rise mb-3 px-3 py-2 text-sm">
           {shownNotice}
         </p>
       )}
@@ -404,7 +484,8 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
       ) : !user ? null : screen === "play" && active?.seed ? (
         <PlayRun
           seed={active.seed}
-          copyHit={copy.hit}
+          copy={copy}
+          duel={active}
           onHit={(hits) => {
             void api(`/api/duels/${active.id}/progress`, {
               method: "POST",
@@ -427,143 +508,182 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
           duel={active}
           copy={copy}
           userKey={user.userKey}
+          streak={streak}
           tick={nowTick}
           onPlay={() => setScreen("play")}
           onAccept={() => void join(active).catch((e) => setNotice(e.message))}
           onShare={() => void shareDuel(active).catch((e) => setNotice(e.message))}
           onRematch={() => void startDuel(active.kind === "ranked").catch((e) => setNotice(e.message))}
-          onBack={() => {
-            setNotice(null);
-            window.history.replaceState(null, "", "/");
-            setScreen("home");
-            void refresh();
-          }}
+          onBack={() => goTab("home")}
           onCancel={async () => {
             try {
               await api(`/api/duels/${active.id}`, { method: "DELETE" });
-              window.history.replaceState(null, "", "/");
-              setScreen("home");
-              await refresh();
+              goTab("home");
             } catch (error) {
               setNotice(error instanceof Error ? error.message : "Could not cancel");
             }
           }}
         />
-      ) : screen === "settings" ? (
-        <section className="flex flex-1 flex-col gap-3">
-          <h1 className="text-xl font-semibold">{copy.settings}</h1>
-          <p className="text-sm text-muted-foreground">{copy.limits}</p>
-          <p className="text-sm text-muted-foreground">{copy.reports}</p>
-          {!inCherry && <p className="text-sm text-muted-foreground">{copy.outside}</p>}
-          <a className="inline-flex min-h-11 items-center text-sm underline" href={TERMS_URL} target="_blank" rel="noreferrer">
-            {copy.terms}
-          </a>
-          <a className="inline-flex min-h-11 items-center text-sm underline" href={PRIVACY_URL} target="_blank" rel="noreferrer">
-            {copy.privacy}
-          </a>
-          <Button variant="outline" className="min-h-11" onClick={() => setScreen("home")}>
-            {copy.back}
-          </Button>
+      ) : screen === "live" ? (
+        <section className="rise flex flex-col gap-2">
+          <SectionLabel>{copy.yourDuels}</SectionLabel>
+          {mine.length === 0 ? <Empty text={copy.emptyMine} /> : mine.map((duel) => (
+            <MatchCard key={duel.id} duel={duel} copy={copy} tick={nowTick} onOpen={() => openDuel(duel)} />
+          ))}
         </section>
-      ) : (
-        <section className="flex flex-1 flex-col gap-4">
-          <div>
-            <h1 className="text-[28px] font-semibold tracking-tight">{copy.title}</h1>
-            <p className="mt-1 text-sm leading-5 text-muted-foreground">{copy.tagline}</p>
-          </div>
-          <div className="grid gap-2">
-            <Button className="min-h-12 rounded-full text-base" onClick={() => void startPractice().catch((e) => setNotice(e.message))}>
-              {copy.practice}
-            </Button>
-            <Button variant="secondary" className="min-h-12 rounded-full text-base" onClick={() => void startDuel(false).catch((e) => setNotice(e.message))}>
-              {copy.freeDuel}
-            </Button>
-            <Button
-              variant="outline"
-              className="min-h-12 rounded-full text-base"
-              disabled={!paidOpen}
-              onClick={() => void startDuel(true).catch((e) => setNotice(e.message))}
-            >
-              {copy.rankedDuel}
-            </Button>
-          </div>
-          <p className="text-xs text-muted-foreground">{paidOpen ? copy.feeNote : copy.paidClosed}</p>
-          <label className="flex min-h-11 items-center gap-2 text-sm">
-            <input type="checkbox" className="size-5" checked={ageOk} onChange={(e) => setAgeOk(e.target.checked)} />
-            {copy.age}
-          </label>
-
-          <Board title={copy.openDuels} empty={copy.emptyOpen} rows={open.map((duel) => (
-            <li key={duel.id} className="flex items-center justify-between gap-2 rounded-xl bg-card px-3 py-2">
-              <button
-                type="button"
-                className="min-h-11 min-w-0 flex-1 text-left"
-                onClick={() => {
-                  setActive(duel);
-                  openedLink.current = duel.id;
-                  window.history.replaceState(null, "", `/duel/${duel.id}`);
-                  setScreen("duel");
-                }}
-              >
-                <span className="block truncate text-sm">{duel.creator?.displayName ?? "Challenger"}</span>
-                <span className="block text-xs text-muted-foreground">
-                  {duel.kind === "ranked" ? sol(duel.stakeLamports) : "Free"} · {duel.durationLabel} · {countdown(duel.expiresAt) ?? copy.waiting}
-                </span>
-              </button>
-              <Button className="min-h-11" onClick={() => void join(duel).catch((e) => setNotice(e.message))}>{copy.accept}</Button>
-            </li>
-          ))} />
-
-          <Board title={copy.yourDuels} empty={copy.emptyMine} rows={mine.map((duel) => (
-            <li key={duel.id}>
-              <button
-                type="button"
-                className="flex min-h-11 w-full items-center justify-between rounded-xl bg-card px-3 py-2 text-left text-sm"
-                onClick={() => {
-                  setActive(duel);
-                  openedLink.current = duel.id;
-                  window.history.replaceState(null, "", `/duel/${duel.id}`);
-                  setScreen(duel.yourMs === null && (duel.status === "live" || duel.status === "practice") ? "play" : "duel");
-                }}
-              >
-                <span>{duel.kind} · {duel.status}</span>
-                <span>{duel.yourMs !== null ? `${duel.yourMs} ms` : duel.status === "open" ? copy.waiting : copy.play}</span>
-              </button>
-            </li>
-          ))} />
-
+      ) : screen === "ranks" ? (
+        <section className="rise flex flex-col gap-4">
           <ScoreList title={copy.leaderboard} empty={copy.emptyBoard} rows={leaders} onOpen={(id) => inCherry && navigate.userProfile(id)} />
           {friends.length > 0 && (
             <ScoreList title={copy.friends} empty={copy.emptyBoard} rows={friends} onOpen={(id) => inCherry && navigate.userProfile(id)} />
           )}
-
-          <footer className="mt-auto flex flex-wrap gap-x-4 pt-4 text-xs">
-            <button type="button" className="inline-flex min-h-11 items-center text-primary" onClick={() => setScreen("settings")}>
-              {copy.settings}
+        </section>
+      ) : screen === "profile" ? (
+        <section className="rise glass flex flex-col gap-3 p-3">
+          <div className="flex items-center gap-3">
+            <Avatar url={user.avatarUrl} name={user.displayName} tone="lime" />
+            <div className="min-w-0">
+              <p className="truncate font-display text-lg font-bold">{user.displayName}</p>
+              <p className="truncate text-xs text-muted-foreground">{user.handle ? `@${user.handle}` : copy.profile}</p>
+            </div>
+          </div>
+          <div className="grid grid-cols-3 gap-2 text-center">
+            <Stat label="Wins" value={String(user.wins)} />
+            <Stat label="Losses" value={String(user.losses)} />
+            <Stat label="Best" value={user.bestMs ? `${user.bestMs}` : "—"} suffix={user.bestMs ? "ms" : undefined} />
+          </div>
+          <p className="text-sm text-muted-foreground">{copy.limits}</p>
+          <p className="text-sm text-muted-foreground">{copy.reports}</p>
+          {!inCherry && <p className="text-sm text-muted-foreground">{copy.outside}</p>}
+          <a className="inline-flex min-h-11 items-center text-sm text-cyan" href={TERMS_URL} target="_blank" rel="noreferrer">{copy.terms}</a>
+          <a className="inline-flex min-h-11 items-center text-sm text-cyan" href={PRIVACY_URL} target="_blank" rel="noreferrer">{copy.privacy}</a>
+        </section>
+      ) : (
+        <section className="rise flex flex-1 flex-col gap-3">
+          <div className="grid grid-cols-2 gap-1 glass p-1">
+            <button
+              type="button"
+              className={`min-h-10 text-xs font-bold tracking-wide ${mode === "free" ? "bg-lime text-[#071000]" : "text-muted-foreground"}`}
+              onClick={() => setMode("free")}
+            >
+              {copy.freeMode}
             </button>
-            <a className="inline-flex min-h-11 items-center text-primary" href={TERMS_URL} target="_blank" rel="noreferrer">{copy.terms}</a>
-            <a className="inline-flex min-h-11 items-center text-primary" href={PRIVACY_URL} target="_blank" rel="noreferrer">{copy.privacy}</a>
+            <button
+              type="button"
+              className={`min-h-10 text-xs font-bold tracking-wide ${mode === "ranked" ? "bg-cyan text-[#041016]" : "text-muted-foreground"}`}
+              onClick={() => setMode("ranked")}
+            >
+              {copy.rankedMode} · <span className="num">{sol(STAKE_LAMPORTS)}</span>
+            </button>
+          </div>
+          <button
+            type="button"
+            className="cta-lime min-h-12 font-display text-sm font-bold tracking-[0.16em]"
+            onClick={() => void startDuel(mode === "ranked").catch((e) => setNotice(e.message))}
+          >
+            {copy.createDuel}
+          </button>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              className="glass min-h-11 text-xs font-bold tracking-wide text-cyan"
+              onClick={() => {
+                const next = open[0];
+                if (!next) {
+                  setNotice(copy.noOpen);
+                  return;
+                }
+                void join(next).catch((e) => setNotice(e.message));
+              }}
+            >
+              {copy.quickJoin}
+            </button>
+            <button type="button" className="glass min-h-11 text-xs font-bold tracking-wide" onClick={() => void startPractice().catch((e) => setNotice(e.message))}>
+              {copy.practice}
+            </button>
+          </div>
+          <p className="text-[11px] leading-4 text-muted-foreground">{mode === "ranked" ? (paidOpen ? copy.feeNote : copy.paidClosed) : copy.tagline}</p>
+          {(mode === "ranked" || open.some((duel) => duel.stakeLamports > 0)) && (
+            <label className="flex min-h-11 items-center gap-2 text-sm">
+              <input type="checkbox" className="size-5 accent-lime" checked={ageOk} onChange={(e) => setAgeOk(e.target.checked)} />
+              {copy.age}
+            </label>
+          )}
+
+          {open.length > 0 && (
+            <div className="overflow-hidden border-y border-white/8 py-1.5">
+              <div className="flex gap-4 overflow-x-auto whitespace-nowrap text-[11px] text-muted-foreground">
+                {open.map((duel) => (
+                  <span key={duel.id} className="inline-flex items-center gap-1.5">
+                    <span className="text-foreground">{duel.creator?.displayName ?? "Challenger"}</span>
+                    <span className="text-cyan">VS</span>
+                    <span>{copy.openSeat}</span>
+                    <span className="num text-lime">{countdown(duel.expiresAt)}</span>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <SectionLabel>{copy.openDuels}</SectionLabel>
+          {open.length === 0 ? <Empty text={copy.emptyOpen} /> : open.map((duel) => (
+            <MatchCard
+              key={duel.id}
+              duel={duel}
+              copy={copy}
+              tick={nowTick}
+              actionLabel={copy.accept}
+              onOpen={() => openDuel(duel)}
+              onAction={() => void join(duel).catch((e) => setNotice(e.message))}
+            />
+          ))}
+
+          <footer className="mt-auto flex flex-wrap gap-x-4 pt-2 text-[11px]">
+            <a className="inline-flex min-h-11 items-center text-cyan" href={TERMS_URL} target="_blank" rel="noreferrer">{copy.terms}</a>
+            <a className="inline-flex min-h-11 items-center text-cyan" href={PRIVACY_URL} target="_blank" rel="noreferrer">{copy.privacy}</a>
           </footer>
         </section>
       )}
 
+      {showNav && (
+        <nav className="fixed inset-x-0 bottom-0 z-40 border-t border-white/8 bg-[#07090d]/92 pb-[env(safe-area-inset-bottom)] backdrop-blur-md">
+          <div className="mx-auto grid max-w-[430px] grid-cols-4">
+            {([
+              ["home", copy.arena],
+              ["live", copy.live],
+              ["ranks", copy.ranks],
+              ["profile", copy.profile],
+            ] as const).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                className={`min-h-12 text-[11px] font-bold tracking-wide ${screen === id || (id === "home" && screen === "duel") ? "text-lime" : "text-muted-foreground"}`}
+                onClick={() => goTab(id)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </nav>
+      )}
+
       {pay && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-4 sm:items-center">
-          <div className="w-full max-w-[400px] rounded-2xl bg-card p-4 text-card-foreground shadow-lg">
-            <h2 className="text-lg font-semibold">{copy.confirmTitle}</h2>
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-3 sm:items-center">
+          <div className="glass w-full max-w-[400px] p-4">
+            <h2 className="font-display text-lg font-bold">{copy.confirmTitle}</h2>
             <p className="mt-2 text-sm text-muted-foreground">{copy.confirmBody}</p>
-            <ul className="mt-3 space-y-1 text-sm">
+            <ul className="num mt-3 space-y-1 text-sm">
               <li>You pay {sol(STAKE_LAMPORTS)}</li>
               <li>Winner receives {sol(STAKE_LAMPORTS * 2 - Math.floor(STAKE_LAMPORTS * 2 * 0.1))}</li>
               <li>Commission kept by CallDuel: {sol(Math.floor(STAKE_LAMPORTS * 2 * 0.1))}</li>
             </ul>
             <div className="mt-4 grid gap-2">
-              <Button className="min-h-11" disabled={paying} onClick={() => void confirmPay()}>
+              <button type="button" className="cta-lime min-h-11 text-sm font-bold" disabled={paying} onClick={() => void confirmPay()}>
                 {copy.sign}
-              </Button>
-              <Button variant="outline" className="min-h-11" disabled={paying} onClick={() => setPay(null)}>
+              </button>
+              <button type="button" className="glass min-h-11 text-sm" disabled={paying} onClick={() => setPay(null)}>
                 {copy.back}
-              </Button>
+              </button>
             </div>
           </div>
         </div>
@@ -574,25 +694,95 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
 
 function HomeSkeleton({ label }: { label: string }) {
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-2">
       <p className="text-sm text-muted-foreground">{label}</p>
-      <div className="h-8 w-40 rounded-lg bg-muted" aria-hidden />
-      <div className="h-4 w-64 rounded bg-muted" />
-      <div className="h-11 rounded-lg bg-muted" />
-      <div className="h-11 rounded-lg bg-muted" />
-      <div className="h-11 rounded-lg bg-muted" />
-      <div className="mt-2 h-24 rounded-xl bg-muted" />
-      <div className="h-24 rounded-xl bg-muted" />
+      <div className="glass h-10" aria-hidden />
+      <div className="glass h-12" aria-hidden />
+      <div className="glass h-24" aria-hidden />
+      <div className="glass h-24" aria-hidden />
     </div>
   );
 }
 
-function Board({ title, empty, rows }: { title: string; empty: string; rows: React.ReactNode[] }) {
+function SectionLabel({ children }: { children: React.ReactNode }) {
+  return <h2 className="font-display text-[11px] font-bold tracking-[0.16em] text-muted-foreground uppercase">{children}</h2>;
+}
+
+function Empty({ text }: { text: string }) {
+  return <p className="glass px-3 py-3 text-sm text-muted-foreground">{text}</p>;
+}
+
+function Stat({ label, value, suffix }: { label: string; value: string; suffix?: string }) {
   return (
-    <section>
-      <h2 className="mb-2 text-sm font-medium">{title}</h2>
-      {rows.length === 0 ? <p className="text-sm text-muted-foreground">{empty}</p> : <ul className="grid gap-2">{rows}</ul>}
-    </section>
+    <div className="border border-white/8 px-2 py-2">
+      <p className="text-[10px] tracking-wide text-muted-foreground uppercase">{label}</p>
+      <p className="num text-sm font-bold">{value}{suffix ? <span className="text-[10px] text-muted-foreground"> {suffix}</span> : null}</p>
+    </div>
+  );
+}
+
+function Avatar({ url, name, tone, size = "md" }: { url?: string | null; name: string; tone: "lime" | "cyan"; size?: "sm" | "md" }) {
+  const dim = size === "sm" ? "size-7" : "size-10";
+  if (url) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img src={url} alt="" className={`${dim} rounded-full object-cover`} />
+    );
+  }
+  return (
+    <span className={`${dim} inline-flex items-center justify-center rounded-full text-[10px] font-bold ${tone === "lime" ? "bg-lime/15 text-lime" : "bg-cyan/15 text-cyan"}`}>
+      {name.slice(0, 1).toUpperCase()}
+    </span>
+  );
+}
+
+function MatchCard({
+  duel,
+  copy,
+  tick,
+  actionLabel,
+  onOpen,
+  onAction,
+}: {
+  duel: DuelView;
+  copy: ReturnType<typeof copyFor>;
+  tick: number;
+  actionLabel?: string;
+  onOpen: () => void;
+  onAction?: () => void;
+}) {
+  void tick;
+  const left = remainingMs(duel.expiresAt);
+  const urgent = duel.status === "open" && left !== null && left > 0 && left < 15 * 60_000;
+  const challenger = duel.creator;
+  const opponent = duel.opponent;
+  return (
+    <article className={`glass rise flex items-center gap-2 px-2.5 py-2 ${duel.status === "live" ? "glow-lime" : urgent ? "urgent" : ""}`}>
+      <button type="button" className="flex min-h-11 min-w-0 flex-1 items-center gap-2 text-left" onClick={onOpen}>
+        <Avatar url={challenger?.avatarUrl} name={challenger?.displayName ?? "C"} tone="cyan" size="sm" />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-xs font-semibold">{challenger?.displayName ?? "Challenger"}</span>
+          <span className="num block text-[10px] text-muted-foreground">
+            {duel.kind === "ranked" ? sol(duel.stakeLamports) : duel.kind === "practice" ? copy.practice : copy.freeMode} · {duel.durationLabel}
+          </span>
+        </span>
+        <span className="font-display text-[10px] font-bold tracking-widest">
+          <span className="text-cyan">V</span>
+          <span className="text-lime">S</span>
+        </span>
+        {opponent ? (
+          <Avatar url={opponent.avatarUrl} name={opponent.displayName} tone="lime" size="sm" />
+        ) : (
+          <span className="inline-flex size-7 items-center justify-center rounded-full border border-dashed border-cyan/50 text-[9px] text-cyan">?</span>
+        )}
+        <span className={`num text-[11px] ${urgent ? "text-loss" : "text-cyan"}`}>{countdown(duel.expiresAt) ?? duel.status}</span>
+      </button>
+      {onAction && duel.status === "open" && (
+        <button type="button" className="cta-lime min-h-11 px-2.5 text-[10px] font-bold tracking-wide" onClick={onAction}>
+          {actionLabel}
+        </button>
+      )}
+    </article>
   );
 }
 
@@ -609,17 +799,19 @@ function ScoreList({
 }) {
   return (
     <section>
-      <h2 className="mb-2 text-sm font-medium">{title}</h2>
+      <SectionLabel>{title}</SectionLabel>
       {rows.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{empty}</p>
+        <Empty text={empty} />
       ) : (
-        <ul className="grid gap-2">
-          {rows.map((row) => (
+        <ul className="mt-2 grid gap-1.5">
+          {rows.map((row, index) => (
             <li key={row.userKey}>
-              <button type="button" className="flex min-h-11 w-full items-center gap-2 rounded-xl bg-card px-3 py-2 text-left" onClick={() => onOpen(row.userKey)}>
+              <button type="button" className="glass flex min-h-11 w-full items-center gap-2 px-2.5 text-left" onClick={() => onOpen(row.userKey)}>
+                <span className="num w-5 text-xs text-muted-foreground">{index + 1}</span>
+                <Avatar url={row.avatarUrl} name={row.displayName} tone={index === 0 ? "lime" : "cyan"} size="sm" />
                 <span className="min-w-0 flex-1 truncate text-sm">{row.displayName}</span>
-                <Badge variant="secondary">{row.wins} W</Badge>
-                <span className="text-xs text-muted-foreground">{row.bestMs ? `${row.bestMs} ms` : "—"}</span>
+                <span className="num text-xs text-lime">{row.wins}W</span>
+                <span className="num text-[11px] text-muted-foreground">{row.bestMs ? `${row.bestMs} ms` : "—"}</span>
               </button>
             </li>
           ))}
@@ -633,6 +825,7 @@ function DuelPanel({
   duel,
   copy,
   userKey,
+  streak,
   tick,
   onPlay,
   onAccept,
@@ -644,6 +837,7 @@ function DuelPanel({
   duel: DuelView;
   copy: ReturnType<typeof copyFor>;
   userKey: string;
+  streak: number;
   tick: number;
   onPlay: () => void;
   onAccept: () => void;
@@ -657,48 +851,38 @@ function DuelPanel({
   const canPlay = participant && duel.yourMs === null && (duel.status === "live" || duel.status === "practice");
   const canAccept = !participant && duel.status === "open";
   const finished = duel.status === "done" || duel.status === "payout_pending";
-  const challenger = duel.creator;
-  return (
-    <section className="flex flex-col gap-3">
-      <div className="rounded-2xl bg-card p-4">
-        <div className="flex items-center gap-3">
-          {challenger?.avatarUrl ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img src={challenger.avatarUrl} alt="" className="size-11 rounded-full object-cover" />
-          ) : (
-            <div className="size-11 rounded-full bg-muted" />
-          )}
-          <div className="min-w-0">
-            <p className="truncate text-base font-semibold">{challenger?.displayName ?? "Challenger"}</p>
-            <p className="truncate text-xs text-muted-foreground">
-              {challenger?.handle ? `@${challenger.handle}` : duel.kind} · {duel.durationLabel}
-            </p>
-          </div>
-        </div>
-        <p className="mt-3 text-sm text-muted-foreground">
-          {duel.kind === "ranked" ? `${sol(duel.stakeLamports)} entry` : duel.kind === "practice" ? copy.practice : "Free skill duel"}
-          {duel.status === "open" && countdown(duel.expiresAt) ? ` · ${countdown(duel.expiresAt)}` : ""}
-        </p>
-        {duel.status === "live" && (
-          <p className="mt-2 text-sm">
-            {copy.live}: {copy.you} {duel.yourHits ?? 0}/10 · {copy.rival} {duel.theirHits ?? 0}/10
-          </p>
-        )}
-      </div>
+  const youLead = leadSide(duel);
+  const left = remainingMs(duel.expiresAt);
+  const urgent = duel.status === "open" && left !== null && left > 0 && left <= 10_000;
+  const spread = duel.yourMs !== null && duel.theirMs !== null ? Math.abs(duel.yourMs - duel.theirMs) : null;
+  const outcome = duel.tie ? "TIE" : duel.winnerKey === userKey ? "VICTORY" : participant ? "DEFEAT" : "RESULT";
+  const outcomeClass = outcome === "VICTORY" ? "text-lime" : outcome === "DEFEAT" ? "text-loss" : "text-cyan";
 
-      {(duel.yourMs !== null || duel.theirMs !== null || finished) && (
-        <p className="text-sm text-muted-foreground">
-          {copy.you}: {duel.yourMs !== null ? `${duel.yourMs} ms` : "—"} · {copy.rival}: {duel.theirMs !== null ? `${duel.theirMs} ms` : "—"}
+  return (
+    <section className="rise flex flex-col gap-3">
+      <Scoreboard duel={duel} copy={copy} youLead={youLead} />
+      {duel.status === "open" && (
+        <p className={`num text-center text-3xl font-bold ${urgent ? "shake text-loss" : "text-cyan"}`}>
+          {countdown(duel.expiresAt) ?? copy.waiting}
         </p>
       )}
 
       {finished && duel.kind !== "practice" && (
-        <p className="text-base font-semibold">
-          {duel.tie ? copy.tie : duel.winnerKey === userKey ? copy.won : participant ? copy.lost : "Result"}
-        </p>
+        <div className="glass stamp px-3 py-4 text-center">
+          <p className={`font-display text-4xl font-bold tracking-[0.12em] ${outcomeClass}`}>{outcome}</p>
+          <p className="num mt-2 text-3xl font-bold">{spread !== null ? `${spread} ms` : "—"}</p>
+          <p className="text-[11px] tracking-wide text-muted-foreground uppercase">Spread</p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {copy.you} {duel.yourMs ?? "—"} · {copy.rival} {duel.theirMs ?? "—"}
+          </p>
+          <p className="num mt-2 text-xs text-lime">{streak} win streak</p>
+        </div>
       )}
       {duel.status === "done" && duel.kind === "practice" && duel.yourMs !== null && (
-        <p className="text-base font-semibold">{duel.yourMs} ms</p>
+        <div className="glass stamp px-3 py-4 text-center">
+          <p className="font-display text-sm font-bold tracking-[0.16em] text-cyan">PRACTICE</p>
+          <p className="num mt-2 text-4xl font-bold text-lime">{duel.yourMs} ms</p>
+        </div>
       )}
       {duel.status === "live" && duel.yourMs !== null && duel.theirMs === null && (
         <p className="text-sm text-muted-foreground">Your run is in. Waiting for your rival.</p>
@@ -712,48 +896,101 @@ function DuelPanel({
       {duel.status === "cancelled" && <p className="text-sm text-muted-foreground">This duel was cancelled.</p>}
 
       {canAccept && (
-        <Button className="min-h-12 rounded-full text-base" onClick={onAccept}>{copy.accept}</Button>
+        <button type="button" className="cta-lime min-h-12 font-display text-sm font-bold tracking-[0.14em]" onClick={onAccept}>{copy.accept}</button>
       )}
       {canPlay && (
-        <Button className="min-h-12 rounded-full text-base" onClick={onPlay}>{copy.play}</Button>
+        <button type="button" className="cta-lime min-h-12 font-display text-sm font-bold tracking-[0.14em]" onClick={onPlay}>{copy.play}</button>
       )}
       {duel.status !== "practice" && (
-        <Button variant="secondary" className="min-h-12 rounded-full text-base" onClick={onShare}>{copy.share}</Button>
+        <button type="button" className="glass glow-cyan min-h-12 text-sm font-bold tracking-wide text-cyan" onClick={onShare}>{copy.share}</button>
       )}
       {finished && (
-        <Button variant="outline" className="min-h-11" onClick={onRematch}>
+        <button type="button" className="glass min-h-11 text-sm font-bold" onClick={onRematch}>
           {duel.kind === "practice" ? copy.newDuel : copy.rematch}
-        </Button>
+        </button>
       )}
       {duel.youAreCreator && (duel.status === "open" || duel.status === "awaiting_payment") && (
-        <Button variant="outline" className="min-h-11" onClick={onCancel}>{copy.cancel}</Button>
+        <button type="button" className="min-h-11 text-sm text-loss" onClick={onCancel}>{copy.cancel}</button>
       )}
-      <Button variant="ghost" className="min-h-11" onClick={onBack}>{copy.back}</Button>
+      <button type="button" className="min-h-11 text-sm text-muted-foreground" onClick={onBack}>{copy.back}</button>
     </section>
+  );
+}
+
+function leadSide(duel: DuelView) {
+  if (duel.yourMs !== null && duel.theirMs !== null) {
+    if (duel.yourMs === duel.theirMs) return 50;
+    return duel.yourMs < duel.theirMs ? 68 : 32;
+  }
+  const yours = duel.yourHits ?? 0;
+  const theirs = duel.theirHits ?? 0;
+  if (yours === theirs) return 50;
+  return yours > theirs ? 62 : 38;
+}
+
+function Scoreboard({ duel, copy, youLead }: { duel: DuelView; copy: ReturnType<typeof copyFor>; youLead: number }) {
+  const you = duel.youAreCreator ? duel.creator : duel.opponent;
+  const rival = duel.youAreCreator ? duel.opponent : duel.creator;
+  return (
+    <div className="glass p-3">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <Avatar url={you?.avatarUrl} name={you?.displayName ?? copy.you} tone="lime" size="sm" />
+          <div className="min-w-0">
+            <p className="truncate text-xs font-bold text-lime">{copy.you}</p>
+            <p className="num text-[11px] text-muted-foreground">{duel.yourMs !== null ? `${duel.yourMs} ms` : `${duel.yourHits ?? 0}/10`}</p>
+          </div>
+        </div>
+        <p className="font-display text-xs font-bold tracking-widest">
+          <span className="text-lime">V</span>
+          <span className="text-cyan">S</span>
+        </p>
+        <div className="flex min-w-0 items-center gap-2">
+          <div className="min-w-0 text-right">
+            <p className="truncate text-xs font-bold text-cyan">{duel.kind === "practice" ? copy.practice : rival?.displayName ?? copy.openSeat}</p>
+            <p className="num text-[11px] text-muted-foreground">{duel.kind === "practice" ? "solo" : duel.theirMs !== null ? `${duel.theirMs} ms` : `${duel.theirHits ?? 0}/10`}</p>
+          </div>
+          <Avatar url={rival?.avatarUrl} name={rival?.displayName ?? "?"} tone="cyan" size="sm" />
+        </div>
+      </div>
+      <div className="mt-3 h-1.5 overflow-hidden bg-white/8">
+        <div className="h-full bg-linear-to-r from-lime to-cyan transition-[width] duration-300" style={{ width: `${youLead}%` }} />
+      </div>
+    </div>
   );
 }
 
 function PlayRun({
   seed,
-  copyHit,
+  copy,
+  duel,
   onHit,
   onDone,
   onError,
 }: {
   seed: string;
-  copyHit: string;
+  copy: ReturnType<typeof copyFor>;
+  duel: DuelView;
   onHit: (hits: number) => void;
   onDone: (taps: Tap[], elapsedMs: number) => Promise<void>;
   onError: (message: string) => void;
 }) {
   const targets = useMemo(() => targetsForSeed(seed), [seed]);
   const [index, setIndex] = useState(0);
+  const [elapsed, setElapsed] = useState(0);
   const started = useRef<number | null>(null);
   const taps = useRef<Tap[]>([]);
   const board = useRef<HTMLDivElement>(null);
+  const remaining = RUN_LIMIT_MS - elapsed;
+  const finalSeconds = remaining <= 10_000;
+  const clockClass = finalSeconds ? "shake text-loss" : elapsed > 60_000 ? "text-lime" : "text-white";
 
   useEffect(() => {
     started.current = performance.now();
+    const timer = window.setInterval(() => {
+      if (started.current !== null) setElapsed(performance.now() - started.current);
+    }, 100);
+    return () => window.clearInterval(timer);
   }, []);
 
   async function onPointer(event: React.PointerEvent<HTMLDivElement>) {
@@ -780,17 +1017,20 @@ function PlayRun({
   }
 
   const target = targets[Math.min(index, targets.length - 1)];
+  const lead = leadSide({ ...duel, yourHits: index });
   return (
-    <section className="flex flex-1 flex-col gap-3">
-      <p className="text-sm text-muted-foreground">{copyHit} · {index}/{targets.length}</p>
+    <section className="flex flex-1 flex-col gap-2">
+      <Scoreboard duel={{ ...duel, yourHits: index }} copy={copy} youLead={lead} />
+      <p className={`num text-center text-4xl font-bold ${clockClass}`}>{formatRunClock(remaining)}</p>
+      <p className="text-center text-[11px] tracking-wide text-muted-foreground">{copy.hit} · <span className="num">{index}/{targets.length}</span></p>
       <div
         ref={board}
         onPointerDown={(event) => void onPointer(event)}
-        className="relative min-h-[420px] flex-1 touch-none overflow-hidden rounded-2xl bg-card"
+        className="relative min-h-[420px] flex-1 touch-none overflow-hidden border border-white/8 bg-[#0b0f17]"
       >
         {index < targets.length && (
           <span
-            className="absolute size-11 -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary"
+            className="absolute size-11 -translate-x-1/2 -translate-y-1/2 rounded-full bg-lime shadow-[0_0_16px_rgb(163_255_18_/_55%)]"
             style={{ left: `${target.x}%`, top: `${target.y}%` }}
           />
         )}

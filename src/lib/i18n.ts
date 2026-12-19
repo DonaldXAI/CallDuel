@@ -46,6 +46,15 @@ export type Copy = {
   expired: string;
   copied: string;
   live: string;
+  createDuel: string;
+  quickJoin: string;
+  arena: string;
+  ranks: string;
+  profile: string;
+  openSeat: string;
+  freeMode: string;
+  rankedMode: string;
+  noOpen: string;
 };
 
 const en: Copy = {
@@ -96,6 +105,15 @@ const en: Copy = {
   expired: "This challenge expired before anyone joined.",
   copied: "Duel link copied.",
   live: "Live",
+  createDuel: "Create duel",
+  quickJoin: "Quick join",
+  arena: "Arena",
+  ranks: "Ranks",
+  profile: "Profile",
+  openSeat: "Open seat",
+  freeMode: "Free",
+  rankedMode: "Ranked",
+  noOpen: "No open duel to join. Create one and wait for a rival.",
 };
 
 const dictionaries: Record<string, Partial<Copy>> = {
