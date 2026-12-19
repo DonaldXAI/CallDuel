@@ -233,12 +233,80 @@ html[data-cherry-theme="light"] .glass {
   animation: arena-stamp 420ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 
+@keyframes cd-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes cd-card-pop {
+  from { opacity: 0; transform: scale(0.92); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes cd-ring {
+  from { opacity: 0.9; transform: scale(0.7); }
+  to { opacity: 0; transform: scale(1.45); }
+}
+
+@keyframes cd-spark {
+  from { opacity: 1; transform: rotate(var(--angle)) translateX(12px); }
+  to { opacity: 0; transform: rotate(var(--angle)) translateX(var(--dist)); }
+}
+
+@keyframes cd-logo-slam {
+  0% { opacity: 0; transform: scale(1.25); }
+  70% { opacity: 1; transform: scale(0.96); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+@keyframes cd-text-shimmer {
+  from { background-position: 100% 50%; }
+  to { background-position: 0% 50%; }
+}
+
+.cd-fade-in {
+  animation: cd-fade-in 220ms ease-out both;
+}
+
+.cd-card-pop {
+  animation: cd-card-pop 320ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.cd-ring-1,
+.cd-ring-2 {
+  animation: cd-ring 900ms ease-out both;
+}
+
+.cd-ring-2 {
+  animation-delay: 120ms;
+}
+
+.cd-spark {
+  animation: cd-spark 700ms ease-out both;
+}
+
+.cd-logo-slam {
+  animation: cd-logo-slam 420ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.cd-text-shimmer {
+  background-size: 180% 100%;
+  animation: cd-text-shimmer 900ms ease-out both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .live-dot,
   .urgent,
   .rise,
   .shake,
-  .stamp {
+  .stamp,
+  .cd-fade-in,
+  .cd-card-pop,
+  .cd-ring-1,
+  .cd-ring-2,
+  .cd-spark,
+  .cd-logo-slam,
+  .cd-text-shimmer {
     animation: none;
   }
 }
