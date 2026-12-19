@@ -32,7 +32,10 @@ import WinOverlay from "@/components/WinOverlay";
 import { ReactionDuel } from "@/components/games/ReactionDuel";
 import { NumberSprint } from "@/components/games/NumberSprint";
 import { StopTimer } from "@/components/games/StopTimer";
-import { GAME_TYPES, GAMES, type GameType } from "@/lib/games";
+import { MemoryGrid } from "@/components/games/MemoryGrid";
+import { StroopReflex } from "@/components/games/StroopReflex";
+import { MathBlitz } from "@/components/games/MathBlitz";
+import { GAME_TYPES, GAMES, formatGameScore, type GameType } from "@/lib/games";
 
 type UserView = {
   userKey: string;
@@ -552,8 +555,6 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
     : mine;
   const streak = user ? winStreak(streakSource, user.userKey) : 0;
   const rival = active ? (active.youAreCreator ? active.opponent : active.creator) : null;
-  const myScore = active?.yourMs ?? "—";
-  const oppScore = active?.theirMs ?? "—";
   const currentStreak = streak;
   const opponentHandle = rival?.handle ? `@${rival.handle}` : (rival?.displayName ?? "Opponent");
   const winResultId =
@@ -876,7 +877,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
           onShare={handleShareToCherry}
           onRematch={handleRematch}
           logoSrc="/callduel-logo.png"
-          scoreLabel={`${myScore} – ${oppScore}`}
+          scoreLabel={`${formatGameScore(active.yourMs, active.scoreLabel)} – ${formatGameScore(active.theirMs, active.scoreLabel)}`}
           streak={currentStreak}
           opponentName={opponentHandle}
         />
@@ -1113,10 +1114,10 @@ function DuelPanel({
       {finished && duel.kind !== "practice" && (
         <div className="glass stamp px-3 py-4 text-center">
           <p className={`font-display text-4xl font-bold tracking-[0.12em] ${outcomeClass}`}>{outcome}</p>
-          <p className="num mt-2 text-3xl font-bold">{spread !== null ? `${spread} ms` : "—"}</p>
+          <p className="num mt-2 text-3xl font-bold">{spread !== null ? formatGameScore(spread, duel.scoreLabel) : "—"}</p>
           <p className="text-[11px] tracking-wide text-muted-foreground uppercase">Spread</p>
           <p className="mt-1 text-xs text-muted-foreground">
-            {copy.you} {duel.yourMs ?? "—"} · {copy.rival} {duel.theirMs ?? "—"}
+            {copy.you} {formatGameScore(duel.yourMs, duel.scoreLabel)} · {copy.rival} {formatGameScore(duel.theirMs, duel.scoreLabel)}
           </p>
           <p className="num mt-2 text-xs text-lime">{streak} win streak</p>
         </div>
@@ -1124,7 +1125,7 @@ function DuelPanel({
       {duel.status === "done" && duel.kind === "practice" && duel.yourMs !== null && (
         <div className="glass stamp px-3 py-4 text-center">
           <p className="font-display text-sm font-bold tracking-[0.16em] text-cyan">PRACTICE</p>
-          <p className="num mt-2 text-4xl font-bold text-lime">{duel.yourMs} ms</p>
+          <p className="num mt-2 text-4xl font-bold text-lime">{formatGameScore(duel.yourMs, duel.scoreLabel)}</p>
         </div>
       )}
       {duel.status === "live" && duel.yourMs !== null && duel.theirMs === null && (
@@ -1188,7 +1189,7 @@ function Scoreboard({ duel, copy, youLead }: { duel: DuelView; copy: ReturnType<
           <Avatar url={you?.avatarUrl} name={you?.displayName ?? copy.you} tone="lime" size="sm" />
           <div className="min-w-0">
             <p className="truncate text-xs font-bold text-lime">{copy.you}</p>
-            <p className="num text-[11px] text-muted-foreground">{duel.yourMs !== null ? `${duel.yourMs} ms` : `${duel.yourHits ?? 0}/10`}</p>
+            <p className="num text-[11px] text-muted-foreground">{duel.yourMs !== null ? formatGameScore(duel.yourMs, duel.scoreLabel) : `${duel.yourHits ?? 0}/10`}</p>
           </div>
         </div>
         <p className="font-display text-xs font-bold tracking-widest">
@@ -1198,7 +1199,7 @@ function Scoreboard({ duel, copy, youLead }: { duel: DuelView; copy: ReturnType<
         <div className="flex min-w-0 items-center gap-2">
           <div className="min-w-0 text-right">
             <p className="truncate text-xs font-bold text-cyan">{duel.kind === "practice" ? copy.practice : rival?.displayName ?? copy.openSeat}</p>
-            <p className="num text-[11px] text-muted-foreground">{duel.kind === "practice" ? "solo" : duel.theirMs !== null ? `${duel.theirMs} ms` : duel.theirHits === null ? "hidden" : `${duel.theirHits}/10`}</p>
+            <p className="num text-[11px] text-muted-foreground">{duel.kind === "practice" ? "solo" : duel.theirMs !== null ? formatGameScore(duel.theirMs, duel.scoreLabel) : duel.theirHits === null ? "hidden" : `${duel.theirHits}/10`}</p>
           </div>
           <Avatar url={rival?.avatarUrl} name={rival?.displayName ?? "?"} tone="cyan" size="sm" />
         </div>
@@ -1230,6 +1231,9 @@ function GameStage({
   if (duel.gameType === "reaction") return <ReactionDuel duelId={duel.id} onDone={finish} onError={onError} onLeave={onLeave} />;
   if (duel.gameType === "number_sprint") return <NumberSprint duelId={duel.id} onDone={finish} onError={onError} onLeave={onLeave} />;
   if (duel.gameType === "stop_timer") return <StopTimer duelId={duel.id} onDone={finish} onError={onError} onLeave={onLeave} />;
+  if (duel.gameType === "memory_grid") return <MemoryGrid duelId={duel.id} seed={duel.seed} onDone={finish} onError={onError} onLeave={onLeave} />;
+  if (duel.gameType === "stroop") return <StroopReflex duelId={duel.id} seed={duel.seed} onDone={finish} onError={onError} onLeave={onLeave} />;
+  if (duel.gameType === "math_blitz") return <MathBlitz duelId={duel.id} seed={duel.seed} onDone={finish} onError={onError} onLeave={onLeave} />;
   return <PlayRun copy={copy} duel={duel} onDone={onDone} onError={onError} onLeave={onLeave} />;
 }
 

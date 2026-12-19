@@ -12,7 +12,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const session = await readSession(request);
   if (!session) return Response.json({ error: "Sign in required" }, { status: 401 });
   const { id } = await context.params;
-  if (!(await takeLimit(`play:${session.userKey}:${id}`, 80, 3 * 60 * 1000))) {
+  if (!(await takeLimit(`play:${session.userKey}:${id}`, 120, 3 * 60 * 1000))) {
     return Response.json({ error: "Too many plays for this run." }, { status: 429 });
   }
   const body = (await request.json().catch(() => ({}))) as { action?: string; value?: number };

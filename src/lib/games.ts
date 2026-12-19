@@ -64,28 +64,28 @@ export const GAMES: Record<GameType, GameMeta> = {
     id: "memory_grid",
     label: "Memory Matrix",
     shortLabel: "Memory",
-    tagline: "Coming in Batch 2.",
-    scoreLabel: "ms",
+    tagline: "Memorize the lit tiles. Lowest adjusted time wins.",
+    scoreLabel: "ms adj.",
     lowerIsBetter: true,
-    enabled: false,
+    enabled: true,
   },
   stroop: {
     id: "stroop",
     label: "Stroop Reflex",
     shortLabel: "Stroop",
-    tagline: "Coming in Batch 2.",
-    scoreLabel: "ms",
+    tagline: "Tap the ink color, not the word. Lowest adjusted time wins.",
+    scoreLabel: "ms adj.",
     lowerIsBetter: true,
-    enabled: false,
+    enabled: true,
   },
   math_blitz: {
     id: "math_blitz",
     label: "Quick Math Blitz",
     shortLabel: "Math",
-    tagline: "Coming in Batch 2.",
-    scoreLabel: "ms",
+    tagline: "Ten quick questions. Lowest adjusted time wins.",
+    scoreLabel: "ms adj.",
     lowerIsBetter: true,
-    enabled: false,
+    enabled: true,
   },
   sequence: {
     id: "sequence",
@@ -185,4 +185,79 @@ export function numberSprintGrid(seed: string): number[] {
 export function stopTimerTargetMs(seed: string, round: number): number {
   const rand = randomFrom(`${seed}:timer:${round}`);
   return 4000 + Math.floor(rand() * 3501);
+}
+
+export const MEMORY_ROUNDS = 4;
+export const MEMORY_LIT = [4, 5, 6, 7] as const;
+export const MEMORY_SHOW_MS = 1200;
+export const MEMORY_PENALTY_MS = 1500;
+export const MEMORY_MISS_LIMIT = 3;
+export const STROOP_ROUNDS = 12;
+export const STROOP_PENALTY_MS = 1500;
+export const MATH_ROUNDS = 10;
+export const MATH_PENALTY_MS = 2000;
+export const STROOP_COLORS = ["LIME", "CYAN", "RED", "AMBER"] as const;
+export type StroopColor = (typeof STROOP_COLORS)[number];
+
+function shuffled(seed: string, size: number): number[] {
+  const values = Array.from({ length: size }, (_, index) => index);
+  const rand = randomFrom(seed);
+  for (let index = values.length - 1; index > 0; index -= 1) {
+    const swap = Math.floor(rand() * (index + 1));
+    const current = values[index] ?? 0;
+    values[index] = values[swap] ?? 0;
+    values[swap] = current;
+  }
+  return values;
+}
+
+export function memoryPattern(seed: string, round: number): number[] {
+  const count = MEMORY_LIT[round] ?? 4;
+  return shuffled(`${seed}:memory:${round}`, 16).slice(0, count).sort((a, b) => a - b);
+}
+
+export function stroopRound(seed: string, round: number): { word: StroopColor; ink: StroopColor } {
+  const rand = randomFrom(`${seed}:stroop:${round}`);
+  const word = STROOP_COLORS[Math.floor(rand() * STROOP_COLORS.length)] ?? "LIME";
+  const others = STROOP_COLORS.filter((color) => color !== word);
+  const ink = others[Math.floor(rand() * others.length)] ?? "CYAN";
+  return { word, ink };
+}
+
+export function mathQuestion(seed: string, round: number): { prompt: string; answer: number; choices: number[] } {
+  const rand = randomFrom(`${seed}:math:${round}`);
+  const kind = Math.floor(rand() * 3);
+  let prompt = "";
+  let answer = 0;
+  if (kind === 0) {
+    const left = 2 + Math.floor(rand() * 19);
+    const right = 2 + Math.floor(rand() * 19);
+    prompt = `${left} + ${right}`;
+    answer = left + right;
+  } else if (kind === 1) {
+    const left = 6 + Math.floor(rand() * 25);
+    const right = 1 + Math.floor(rand() * left);
+    prompt = `${left} − ${right}`;
+    answer = left - right;
+  } else {
+    const left = 2 + Math.floor(rand() * 11);
+    const right = 2 + Math.floor(rand() * 11);
+    prompt = `${left} × ${right}`;
+    answer = left * right;
+  }
+  const choices = [answer];
+  let offset = 1;
+  while (choices.length < 3) {
+    const candidate = answer + (offset % 2 === 0 ? offset : -offset);
+    if (candidate >= 0 && !choices.includes(candidate)) choices.push(candidate);
+    offset += 1;
+  }
+  const order = shuffled(`${seed}:math-choice:${round}`, 3);
+  return { prompt, answer, choices: order.map((index) => choices[index] ?? answer) };
+}
+
+export function formatGameScore(ms: number | null | undefined, scoreLabel: string): string {
+  if (ms === null || ms === undefined) return "—";
+  if (scoreLabel.includes("adj")) return `${(ms / 1000).toFixed(2)}s adj.`;
+  return `${ms} ${scoreLabel}`;
 }

@@ -1,14 +1,26 @@
 import { sql } from "@/lib/db";
 import {
+  MATH_PENALTY_MS,
+  MATH_ROUNDS,
+  MEMORY_MISS_LIMIT,
+  MEMORY_PENALTY_MS,
+  MEMORY_ROUNDS,
+  MEMORY_SHOW_MS,
   MIN_NUMBER_SPRINT_MS,
   NUMBER_SPRINT_MAX,
   REACTION_FALSE_START_MS,
   REACTION_ROUNDS,
   STOP_TIMER_ROUNDS,
+  STROOP_COLORS,
+  STROOP_PENALTY_MS,
+  STROOP_ROUNDS,
   gameMeta,
+  mathQuestion,
+  memoryPattern,
   numberSprintGrid,
   reactionDelayMs,
   stopTimerTargetMs,
+  stroopRound,
 } from "@/lib/games";
 import { getDuel, startRun, submitScore, type DuelRow } from "@/lib/duels";
 import type { SessionUser } from "@/lib/session";
@@ -16,6 +28,9 @@ import type { SessionUser } from "@/lib/session";
 type ReactionState = { round: number; scores: number[]; goAt: number };
 type SprintState = { next: number };
 type TimerState = { round: number; deltas: number[]; roundStartedAt: number };
+type MemoryState = { round: number; showUntil: number; found: number[]; misses: number; penaltyMs: number };
+type StroopState = { round: number; penaltyMs: number };
+type MathState = { round: number; penaltyMs: number };
 
 export type PlayView = {
   gameType: string;
@@ -28,6 +43,14 @@ export type PlayView = {
   scores: number[];
   done: boolean;
   score: number | null;
+  pattern?: number[];
+  found?: number[];
+  misses?: number;
+  penaltyMs?: number;
+  word?: string;
+  ink?: string;
+  prompt?: string;
+  choices?: number[];
 };
 
 function playColumn(duel: DuelRow, userKey: string): "creator_play" | "opponent_play" | null {
@@ -140,6 +163,13 @@ export async function startArcade(id: string, user: SessionUser) {
   } else if (gameType === "stop_timer") {
     const next: TimerState = { round: 0, deltas: [], roundStartedAt: Date.now() };
     state = JSON.stringify(next);
+  } else if (gameType === "memory_grid") {
+    const next: MemoryState = { round: 0, showUntil: Date.now() + MEMORY_SHOW_MS, found: [], misses: 0, penaltyMs: 0 };
+    state = JSON.stringify(next);
+  } else if (gameType === "stroop") {
+    state = JSON.stringify({ round: 0, penaltyMs: 0 } satisfies StroopState);
+  } else if (gameType === "math_blitz") {
+    state = JSON.stringify({ round: 0, penaltyMs: 0 } satisfies MathState);
   } else {
     return { error: "That game is not open yet." };
   }
@@ -157,7 +187,73 @@ function viewFromState(duel: DuelRow, userKey: string, raw: string): PlayView {
   const gameType = duel.game_type || "targets";
   if (gameType === "reaction") return reactionView(duel.seed, JSON.parse(raw) as ReactionState);
   if (gameType === "number_sprint") return sprintView(duel.seed, JSON.parse(raw) as SprintState);
-  return timerView(duel.seed, JSON.parse(raw) as TimerState);
+  if (gameType === "stop_timer") return timerView(duel.seed, JSON.parse(raw) as TimerState);
+  if (gameType === "memory_grid") return memoryView(duel.seed, JSON.parse(raw) as MemoryState);
+  if (gameType === "stroop") return stroopView(duel.seed, JSON.parse(raw) as StroopState);
+  return mathView(duel.seed, JSON.parse(raw) as MathState);
+}
+
+function memoryView(seed: string, state: MemoryState, done = false, score: number | null = null): PlayView {
+  return {
+    gameType: "memory_grid",
+    seed,
+    round: state.round,
+    delayMs: Math.max(0, state.showUntil - Date.now()),
+    targetMs: 0,
+    next: 0,
+    grid: [],
+    scores: [],
+    done,
+    score,
+    pattern: memoryPattern(seed, Math.min(state.round, MEMORY_ROUNDS - 1)),
+    found: state.found,
+    misses: state.misses,
+    penaltyMs: state.penaltyMs,
+  };
+}
+
+function stroopView(seed: string, state: StroopState, done = false, score: number | null = null): PlayView {
+  const round = stroopRound(seed, Math.min(state.round, STROOP_ROUNDS - 1));
+  return {
+    gameType: "stroop",
+    seed,
+    round: state.round,
+    delayMs: 0,
+    targetMs: 0,
+    next: 0,
+    grid: [],
+    scores: [],
+    done,
+    score,
+    penaltyMs: state.penaltyMs,
+    word: round.word,
+    ink: round.ink,
+  };
+}
+
+function mathView(seed: string, state: MathState, done = false, score: number | null = null): PlayView {
+  const question = mathQuestion(seed, Math.min(state.round, MATH_ROUNDS - 1));
+  return {
+    gameType: "math_blitz",
+    seed,
+    round: state.round,
+    delayMs: 0,
+    targetMs: 0,
+    next: 0,
+    grid: [],
+    scores: [],
+    done,
+    score,
+    penaltyMs: state.penaltyMs,
+    prompt: question.prompt,
+    choices: question.choices,
+  };
+}
+
+function adjustedScore(duel: DuelRow, userKey: string, penaltyMs: number): number {
+  const started = startedAt(duel, userKey);
+  const elapsed = started ? Date.now() - new Date(started).getTime() : 0;
+  return Math.round(elapsed + penaltyMs);
 }
 
 export async function playArcade(id: string, user: SessionUser, body: { action?: string; value?: number }) {
@@ -176,7 +272,90 @@ export async function playArcade(id: string, user: SessionUser, body: { action?:
   if (gameType === "reaction") return playReaction(duel, user, previous, body.action);
   if (gameType === "number_sprint") return playSprint(duel, user, previous, body.value);
   if (gameType === "stop_timer") return playTimer(duel, user, previous, body.action);
+  if (gameType === "memory_grid") return playMemory(duel, user, previous, body.value);
+  if (gameType === "stroop") return playStroop(duel, user, previous, body.value);
+  if (gameType === "math_blitz") return playMath(duel, user, previous, body.value);
   return { error: "That game is not open yet." };
+}
+
+async function advanceOrFinish(
+  duel: DuelRow,
+  user: SessionUser,
+  previous: string,
+  nextState: string,
+  done: boolean,
+  score: number,
+  view: PlayView,
+) {
+  if (done) {
+    const finished = await finishArcade(duel, user, score);
+    if ("error" in finished) return finished;
+    return { play: view, ...finished };
+  }
+  const saved = await savePlay(duel, user.userKey, previous, nextState);
+  if (!saved) return { error: "That tap arrived out of order. Try again." };
+  return { play: view };
+}
+
+async function playMemory(duel: DuelRow, user: SessionUser, previous: string, value?: number) {
+  const state = JSON.parse(previous) as MemoryState;
+  if (!Number.isInteger(value) || value === undefined || value < 0 || value > 15) return { error: "Tap a tile." };
+  if (Date.now() < state.showUntil) return { play: memoryView(duel.seed, state), ignored: true };
+  if (state.found.includes(value)) return { play: memoryView(duel.seed, state), ignored: true };
+  const pattern = memoryPattern(duel.seed, state.round);
+  const correct = pattern.includes(value);
+  const found = correct ? [...state.found, value] : state.found;
+  const misses = correct ? state.misses : state.misses + 1;
+  const penaltyMs = correct ? state.penaltyMs : state.penaltyMs + MEMORY_PENALTY_MS;
+  const roundDone = pattern.every((tile) => found.includes(tile)) || misses >= MEMORY_MISS_LIMIT;
+  if (!roundDone) {
+    const next = { ...state, found, misses, penaltyMs };
+    const saved = await savePlay(duel, user.userKey, previous, JSON.stringify(next));
+    if (!saved) return { error: "That tap arrived out of order. Try again." };
+    return { play: memoryView(duel.seed, next), wrong: !correct };
+  }
+  if (state.round + 1 >= MEMORY_ROUNDS) {
+    const score = adjustedScore(duel, user.userKey, penaltyMs);
+    return advanceOrFinish(duel, user, previous, previous, true, score, memoryView(duel.seed, { ...state, found, misses, penaltyMs, round: MEMORY_ROUNDS }, true, score));
+  }
+  const next: MemoryState = { round: state.round + 1, showUntil: Date.now() + MEMORY_SHOW_MS, found: [], misses: 0, penaltyMs };
+  const saved = await savePlay(duel, user.userKey, previous, JSON.stringify(next));
+  if (!saved) return { error: "That tap arrived out of order. Try again." };
+  return { play: memoryView(duel.seed, next), wrong: !correct };
+}
+
+async function playStroop(duel: DuelRow, user: SessionUser, previous: string, value?: number) {
+  const state = JSON.parse(previous) as StroopState;
+  if (!Number.isInteger(value) || value === undefined || value < 0 || value >= STROOP_COLORS.length) return { error: "Tap an ink color." };
+  const round = stroopRound(duel.seed, state.round);
+  const correct = STROOP_COLORS[value] === round.ink;
+  const penaltyMs = correct ? state.penaltyMs : state.penaltyMs + STROOP_PENALTY_MS;
+  const nextRound = state.round + 1;
+  if (nextRound >= STROOP_ROUNDS) {
+    const score = adjustedScore(duel, user.userKey, penaltyMs);
+    return advanceOrFinish(duel, user, previous, previous, true, score, stroopView(duel.seed, { round: STROOP_ROUNDS, penaltyMs }, true, score));
+  }
+  const next = { round: nextRound, penaltyMs };
+  const saved = await savePlay(duel, user.userKey, previous, JSON.stringify(next));
+  if (!saved) return { error: "That tap arrived out of order. Try again." };
+  return { play: stroopView(duel.seed, next), wrong: !correct };
+}
+
+async function playMath(duel: DuelRow, user: SessionUser, previous: string, value?: number) {
+  const state = JSON.parse(previous) as MathState;
+  const question = mathQuestion(duel.seed, state.round);
+  if (!Number.isInteger(value) || value === undefined || !question.choices.includes(value)) return { error: "Tap one of the answers." };
+  const correct = value === question.answer;
+  const penaltyMs = correct ? state.penaltyMs : state.penaltyMs + MATH_PENALTY_MS;
+  const nextRound = state.round + 1;
+  if (nextRound >= MATH_ROUNDS) {
+    const score = adjustedScore(duel, user.userKey, penaltyMs);
+    return advanceOrFinish(duel, user, previous, previous, true, score, mathView(duel.seed, { round: MATH_ROUNDS, penaltyMs }, true, score));
+  }
+  const next = { round: nextRound, penaltyMs };
+  const saved = await savePlay(duel, user.userKey, previous, JSON.stringify(next));
+  if (!saved) return { error: "That tap arrived out of order. Try again." };
+  return { play: mathView(duel.seed, next), wrong: !correct };
 }
 
 async function playReaction(duel: DuelRow, user: SessionUser, previous: string, action?: string) {
