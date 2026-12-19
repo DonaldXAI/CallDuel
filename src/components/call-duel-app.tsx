@@ -284,7 +284,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
         .catch(() => undefined);
     }, 1500);
     return () => window.clearInterval(timer);
-    }, [screen, active?.id, refresh]);
+    }, [screen, active, refresh]);
 
   const pad = {
     paddingTop: display.safeArea ? display.safeArea.top + 12 : undefined,
@@ -454,6 +454,8 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
     >
       <header className="sticky top-0 z-30 -mx-3 mb-3 border-b border-white/8 bg-[#07090d]/88 px-3 py-2 backdrop-blur-md">
         <div className="flex items-center gap-2">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src="/callduel-mark.png" alt="" width={32} height={32} className="size-8 shrink-0" />
           <p className="font-display text-[15px] font-bold tracking-[0.14em]">
             <span className="text-white">CALL</span>
             <span className="text-lime">DUEL</span>
@@ -464,7 +466,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
             <span>live</span>
           </span>
           {user && (
-            <button type="button" className="glass flex min-h-9 max-w-[46%] items-center gap-1.5 rounded-full px-1.5 py-1" onClick={() => goTab("profile")}>
+            <button type="button" className="glass flex min-h-11 max-w-[42%] items-center gap-1.5 rounded-full px-1.5 py-1" onClick={() => goTab("profile")}>
               <Avatar url={user.avatarUrl} name={user.displayName} tone="lime" size="sm" />
               <span className="min-w-0 truncate text-xs font-medium">{user.handle ? `@${user.handle}` : user.displayName}</span>
               <span className="num rounded-full bg-lime/15 px-1.5 text-[10px] font-bold text-lime">{streak}W</span>
@@ -502,6 +504,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
             await refresh();
           }}
           onError={(message) => setNotice(message)}
+          onLeave={() => goTab("home")}
         />
       ) : screen === "duel" && active ? (
         <DuelPanel
@@ -540,6 +543,8 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
         </section>
       ) : screen === "profile" ? (
         <section className="rise glass flex flex-col gap-3 p-3">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src="/callduel-logo.png" alt="CallDuel" width={168} height={168} className="mx-auto size-[168px]" loading="lazy" decoding="async" />
           <div className="flex items-center gap-3">
             <Avatar url={user.avatarUrl} name={user.displayName} tone="lime" />
             <div className="min-w-0">
@@ -563,14 +568,14 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
           <div className="grid grid-cols-2 gap-1 glass p-1">
             <button
               type="button"
-              className={`min-h-10 text-xs font-bold tracking-wide ${mode === "free" ? "bg-lime text-[#071000]" : "text-muted-foreground"}`}
+              className={`min-h-11 text-xs font-bold tracking-wide ${mode === "free" ? "bg-lime text-[#071000]" : "text-muted-foreground"}`}
               onClick={() => setMode("free")}
             >
               {copy.freeMode}
             </button>
             <button
               type="button"
-              className={`min-h-10 text-xs font-bold tracking-wide ${mode === "ranked" ? "bg-cyan text-[#041016]" : "text-muted-foreground"}`}
+              className={`min-h-11 text-xs font-bold tracking-wide ${mode === "ranked" ? "bg-cyan text-[#041016]" : "text-muted-foreground"}`}
               onClick={() => setMode("ranked")}
             >
               {copy.rankedMode} · <span className="num">{sol(STAKE_LAMPORTS)}</span>
@@ -657,7 +662,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
               <button
                 key={id}
                 type="button"
-                className={`min-h-12 text-[11px] font-bold tracking-wide ${screen === id || (id === "home" && screen === "duel") ? "text-lime" : "text-muted-foreground"}`}
+                className={`min-h-12 text-xs font-bold tracking-wide ${screen === id || (id === "home" && screen === "duel") ? "text-lime" : "text-muted-foreground"}`}
                 onClick={() => goTab(id)}
               >
                 {label}
@@ -967,6 +972,7 @@ function PlayRun({
   onHit,
   onDone,
   onError,
+  onLeave,
 }: {
   seed: string;
   copy: ReturnType<typeof copyFor>;
@@ -974,6 +980,7 @@ function PlayRun({
   onHit: (hits: number) => void;
   onDone: (taps: Tap[], elapsedMs: number) => Promise<void>;
   onError: (message: string) => void;
+  onLeave: () => void;
 }) {
   const targets = useMemo(() => targetsForSeed(seed), [seed]);
   const [index, setIndex] = useState(0);
@@ -1022,11 +1029,14 @@ function PlayRun({
     <section className="flex flex-1 flex-col gap-2">
       <Scoreboard duel={{ ...duel, yourHits: index }} copy={copy} youLead={lead} />
       <p className={`num text-center text-4xl font-bold ${clockClass}`}>{formatRunClock(remaining)}</p>
-      <p className="text-center text-[11px] tracking-wide text-muted-foreground">{copy.hit} · <span className="num">{index}/{targets.length}</span></p>
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-[11px] tracking-wide text-muted-foreground">{copy.hit} · <span className="num">{index}/{targets.length}</span></p>
+        <button type="button" className="min-h-11 px-2 text-sm font-bold text-cyan" onClick={onLeave}>{copy.back}</button>
+      </div>
       <div
         ref={board}
         onPointerDown={(event) => void onPointer(event)}
-        className="relative min-h-[420px] flex-1 touch-none overflow-hidden border border-white/8 bg-[#0b0f17]"
+        className="relative min-h-[min(420px,52dvh)] flex-1 touch-none overflow-hidden border border-white/8 bg-[#0b0f17]"
       >
         {index < targets.length && (
           <span

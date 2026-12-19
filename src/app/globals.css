@@ -114,10 +114,14 @@ html[data-cherry-theme="light"] {
   }
   html {
     @apply font-sans;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
   }
   body {
     @apply bg-background text-foreground font-sans;
     overflow-x: hidden;
+    overscroll-behavior-y: none;
+    -webkit-tap-highlight-color: transparent;
     background-color: #07090d;
     background-image:
       radial-gradient(ellipse 70% 42% at 0% 0%, rgb(163 255 18 / 14%), transparent 58%),
@@ -135,6 +139,13 @@ html[data-cherry-theme="light"] {
       linear-gradient(rgb(11 15 23 / 5%) 1px, transparent 1px),
       linear-gradient(90deg, rgb(11 15 23 / 5%) 1px, transparent 1px);
   }
+}
+
+button,
+a,
+input,
+label {
+  touch-action: manipulation;
 }
 
 .font-display {

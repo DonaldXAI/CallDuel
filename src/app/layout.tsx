@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { JetBrains_Mono, Space_Grotesk } from "next/font/google";
 import { Providers } from "@/components/providers";
 import "./globals.css";
@@ -18,6 +18,18 @@ const jetbrains = JetBrains_Mono({
 export const metadata: Metadata = {
   title: "CallDuel",
   description: "A skill duel: clear the same ten targets faster than your rival.",
+  icons: {
+    icon: "/callduel-mark.png",
+    apple: "/callduel-mark.png",
+  },
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+  themeColor: "#07090d",
+  colorScheme: "dark",
 };
 
 const themeBoot = `(function(){try{var q=new URLSearchParams(location.search);var theme=q.get("cherry_theme")==="light"?"light":"dark";var lang=q.get("cherry_lang")||"en";var root=document.documentElement;root.lang=lang;root.dataset.cherryTheme=theme;root.classList.toggle("dark",theme!=="light");root.style.colorScheme=theme;}catch(e){}})();`;
