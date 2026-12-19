@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { sql } from "@/lib/db";
-import { COMMISSION_BPS, STAKE_LAMPORTS } from "@/lib/cherry";
+import { COMMISSION_BPS, OPEN_DUEL_MS, STAKE_LAMPORTS, TARGET_COUNT } from "@/lib/cherry";
 import { sendFromTreasury, treasuryAddress } from "@/lib/solana-server";
 import type { SessionUser } from "@/lib/session";
 
@@ -21,29 +21,78 @@ export type DuelRow = {
   payout_sig: string | null;
   refund_sig: string | null;
   created_at: string;
+  expires_at: string | null;
+  creator_hits: number | null;
+  opponent_hits: number | null;
 };
+
+export type PlayerCard = {
+  userKey: string;
+  displayName: string;
+  handle: string | null;
+  avatarUrl: string | null;
+};
+
+export function duelKind(row: DuelRow): "practice" | "free" | "ranked" {
+  if (row.status === "practice" || row.id.startsWith("p")) return "practice";
+  return Number(row.stake_lamports) > 0 ? "ranked" : "free";
+}
 
 export function publicDuel(row: DuelRow, viewer: string) {
   const stake = Number(row.stake_lamports);
   const pot = stake * 2;
   const commission = Math.floor((pot * COMMISSION_BPS) / 10_000);
+  const participant = row.creator_key === viewer || row.opponent_key === viewer;
   return {
     id: row.id,
     status: row.status,
+    kind: duelKind(row),
     stakeLamports: stake,
     potLamports: pot,
     commissionLamports: commission,
     winnerLamports: pot - commission,
-    seed: row.creator_key === viewer || row.opponent_key === viewer ? row.seed : null,
+    seed: participant ? row.seed : null,
     creatorKey: row.creator_key,
     opponentKey: row.opponent_key,
     creatorMs: row.creator_ms,
     opponentMs: row.opponent_ms,
+    creatorHits: row.creator_hits,
+    opponentHits: row.opponent_hits,
     winnerKey: row.winner_key,
     youAreCreator: row.creator_key === viewer,
     yourMs: row.creator_key === viewer ? row.creator_ms : row.opponent_key === viewer ? row.opponent_ms : null,
     theirMs: row.creator_key === viewer ? row.opponent_ms : row.opponent_key === viewer ? row.creator_ms : null,
+    yourHits: row.creator_key === viewer ? row.creator_hits : row.opponent_key === viewer ? row.opponent_hits : null,
+    theirHits: row.creator_key === viewer ? row.opponent_hits : row.opponent_key === viewer ? row.creator_hits : null,
     createdAt: row.created_at,
+    expiresAt: row.expires_at,
+    durationLabel: `${TARGET_COUNT} targets`,
+    tie: row.status === "done" && row.opponent_key !== null && row.winner_key === null && row.creator_ms !== null,
+  };
+}
+
+async function playerCard(userKey: string | null): Promise<PlayerCard | null> {
+  if (!userKey) return null;
+  const rows = await sql<{ user_key: string; display_name: string; handle: string | null; avatar_url: string | null }>(
+    "select user_key, display_name, handle, avatar_url from users where user_key = $1",
+    [userKey],
+  );
+  const row = rows[0];
+  if (!row) return { userKey, displayName: "Player", handle: null, avatarUrl: null };
+  return {
+    userKey: row.user_key,
+    displayName: row.display_name,
+    handle: row.handle,
+    avatarUrl: row.avatar_url,
+  };
+}
+
+export async function duelCard(row: DuelRow, viewer: string | null) {
+  const base = publicDuel(row, viewer ?? "");
+  return {
+    ...base,
+    creator: await playerCard(row.creator_key),
+    opponent: await playerCard(row.opponent_key),
   };
 }
 
@@ -52,15 +101,63 @@ export async function getDuel(id: string): Promise<DuelRow | null> {
   return rows[0] ?? null;
 }
 
+export async function expireStaleDuels() {
+  const stale = await sql<DuelRow>(
+    `select * from duels
+      where status = 'open' and expires_at is not null and expires_at < now()`,
+  );
+  for (const duel of stale) {
+    const stake = Number(duel.stake_lamports);
+    if (stake > 0 && duel.creator_sig && duel.creator_wallet && treasuryAddress()) {
+      try {
+        const sig = await sendFromTreasury(duel.creator_wallet, stake);
+        await sql(
+          `update duels set status = 'expired', refund_sig = $2, updated_at = now()
+            where id = $1 and status = 'open'`,
+          [duel.id, sig],
+        );
+      } catch {
+        await sql(
+          `update duels set status = 'refund_pending', updated_at = now()
+            where id = $1 and status = 'open'`,
+          [duel.id],
+        );
+      }
+    } else {
+      await sql(
+        `update duels set status = 'expired', updated_at = now()
+          where id = $1 and status = 'open'`,
+        [duel.id],
+      );
+    }
+  }
+
+  const pending = await sql<DuelRow>(`select * from duels where status = 'refund_pending'`);
+  for (const duel of pending) {
+    const stake = Number(duel.stake_lamports);
+    if (stake > 0 && duel.creator_wallet && treasuryAddress()) {
+      try {
+        const sig = await sendFromTreasury(duel.creator_wallet, stake);
+        await sql(
+          `update duels set status = 'expired', refund_sig = $2, updated_at = now() where id = $1 and status = 'refund_pending'`,
+          [duel.id, sig],
+        );
+      } catch {
+        // Leave it pending for the next read.
+      }
+    }
+  }
+}
+
 export async function listOpenDuels(viewer: string) {
-  const rows = await sql<DuelRow>(
+  await expireStaleDuels();
+  return sql<DuelRow>(
     `select * from duels
       where status = 'open' and creator_key <> $1
       order by created_at desc
       limit 20`,
     [viewer],
   );
-  return rows;
 }
 
 export async function listMine(viewer: string) {
@@ -77,10 +174,11 @@ export async function createDuel(user: SessionUser, stakeLamports: number) {
   const id = randomBytes(8).toString("hex");
   const seed = randomBytes(16).toString("hex");
   const paid = stakeLamports > 0;
+  const expires = new Date(Date.now() + OPEN_DUEL_MS);
   await sql(
-    `insert into duels (id, status, stake_lamports, seed, creator_key, creator_wallet)
-     values ($1, $2, $3, $4, $5, $6)`,
-    [id, paid ? "awaiting_payment" : "open", stakeLamports, seed, user.userKey, user.paymentWallet ?? user.wallet],
+    `insert into duels (id, status, stake_lamports, seed, creator_key, creator_wallet, expires_at)
+     values ($1, $2, $3, $4, $5, $6, $7)`,
+    [id, paid ? "awaiting_payment" : "open", stakeLamports, seed, user.userKey, user.paymentWallet ?? user.wallet, expires],
   );
   return getDuel(id);
 }
@@ -94,17 +192,35 @@ export async function markCreatorPaid(id: string, signature: string) {
 }
 
 export async function joinDuel(id: string, user: SessionUser, signature: string | null) {
+  await expireStaleDuels();
   const duel = await getDuel(id);
   if (!duel || duel.status !== "open") return { error: "That duel is no longer open." };
   if (duel.creator_key === user.userKey) return { error: "You cannot join your own duel." };
   const stake = Number(duel.stake_lamports);
   if (stake > 0 && !signature) return { error: "This duel needs an entry payment." };
-  await sql(
+  const updated = await sql<DuelRow>(
     `update duels
         set status = 'live', opponent_key = $2, opponent_wallet = $3, opponent_sig = $4, updated_at = now()
-      where id = $1 and status = 'open'`,
+      where id = $1 and status = 'open'
+      returning *`,
     [id, user.userKey, user.paymentWallet ?? user.wallet, signature],
   );
+  if (!updated[0]) return { error: "Someone else joined this duel first." };
+  return { duel: updated[0] };
+}
+
+export async function updateProgress(id: string, user: SessionUser, hits: number) {
+  const duel = await getDuel(id);
+  if (!duel) return { error: "Duel not found." };
+  if (duel.status !== "live" && duel.status !== "practice") return { error: "This duel is not in play." };
+  const clamped = Math.max(0, Math.min(TARGET_COUNT, Math.floor(hits)));
+  if (duel.creator_key === user.userKey) {
+    await sql(`update duels set creator_hits = $2, updated_at = now() where id = $1`, [id, clamped]);
+  } else if (duel.opponent_key === user.userKey) {
+    await sql(`update duels set opponent_hits = $2, updated_at = now() where id = $1`, [id, clamped]);
+  } else {
+    return { error: "You are not in this duel." };
+  }
   return { duel: await getDuel(id) };
 }
 
@@ -127,13 +243,12 @@ export async function submitScore(id: string, user: SessionUser, ms: number) {
   const isOpponent = duel.opponent_key === user.userKey;
   if (!isCreator && !isOpponent) return { error: "You are not in this duel." };
 
-  if (duel.status === "practice" || (duel.status === "open" && Number(duel.stake_lamports) === 0 && !duel.opponent_key && isCreator && duel.id.startsWith("p"))) {
-    // handled below for practice status
-  }
-
   if (duel.status === "practice") {
     if (duel.creator_ms !== null) return { error: "This run is already scored." };
-    await sql(`update duels set creator_ms = $2, status = 'done', updated_at = now() where id = $1`, [id, ms]);
+    await sql(
+      `update duels set creator_ms = $2, creator_hits = $3, status = 'done', updated_at = now() where id = $1`,
+      [id, ms, TARGET_COUNT],
+    );
     await sql(
       `update users set best_ms = case when best_ms is null or $2 < best_ms then $2 else best_ms end, updated_at = now() where user_key = $1`,
       [user.userKey, ms],
@@ -146,9 +261,9 @@ export async function submitScore(id: string, user: SessionUser, ms: number) {
   if (isOpponent && duel.opponent_ms !== null) return { error: "You already submitted this run." };
 
   if (isCreator) {
-    await sql(`update duels set creator_ms = $2, updated_at = now() where id = $1`, [id, ms]);
+    await sql(`update duels set creator_ms = $2, creator_hits = $3, updated_at = now() where id = $1`, [id, ms, TARGET_COUNT]);
   } else {
-    await sql(`update duels set opponent_ms = $2, updated_at = now() where id = $1`, [id, ms]);
+    await sql(`update duels set opponent_ms = $2, opponent_hits = $3, updated_at = now() where id = $1`, [id, ms, TARGET_COUNT]);
   }
 
   const updated = await getDuel(id);

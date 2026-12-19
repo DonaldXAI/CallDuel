@@ -1,6 +1,6 @@
 import { STAKE_LAMPORTS } from "@/lib/cherry";
 import { sql } from "@/lib/db";
-import { getDuel, joinDuel, publicDuel } from "@/lib/duels";
+import { duelCard, getDuel, joinDuel } from "@/lib/duels";
 import { assertSameOriginWrite, blockedCountryResponse } from "@/lib/http";
 import { readSession } from "@/lib/session";
 import { verifyEntryPayment } from "@/lib/solana-server";
@@ -37,5 +37,5 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
 
   const result = await joinDuel(id, session, signature);
   if ("error" in result && result.error) return Response.json({ error: result.error }, { status: 409 });
-  return Response.json({ duel: result.duel ? publicDuel(result.duel, session.userKey) : null });
+  return Response.json({ duel: result.duel ? await duelCard(result.duel, session.userKey) : null });
 }

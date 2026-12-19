@@ -1,5 +1,5 @@
 import { STAKE_LAMPORTS } from "@/lib/cherry";
-import { createDuel, createPractice, listMine, listOpenDuels, publicDuel } from "@/lib/duels";
+import { createDuel, createPractice, duelCard, listMine, listOpenDuels } from "@/lib/duels";
 import { assertSameOriginWrite, blockedCountryResponse } from "@/lib/http";
 import { readSession } from "@/lib/session";
 import { assertStakeWithinLimit, treasuryAddress } from "@/lib/solana-server";
@@ -12,8 +12,8 @@ export async function GET(request: Request) {
   if (!session) return Response.json({ error: "Sign in required" }, { status: 401 });
   const [open, mine] = await Promise.all([listOpenDuels(session.userKey), listMine(session.userKey)]);
   return Response.json({
-    open: open.map((row) => publicDuel(row, session.userKey)),
-    mine: mine.map((row) => publicDuel(row, session.userKey)),
+    open: await Promise.all(open.map((row) => duelCard(row, session.userKey))),
+    mine: await Promise.all(mine.map((row) => duelCard(row, session.userKey))),
   });
 }
 
@@ -33,7 +33,7 @@ export async function POST(request: Request) {
 
   if (body.practice) {
     const duel = await createPractice(session);
-    return Response.json({ duel: duel ? publicDuel(duel, session.userKey) : null });
+    return Response.json({ duel: duel ? await duelCard(duel, session.userKey) : null });
   }
 
   const paid = Boolean(body.paid);
@@ -61,7 +61,7 @@ export async function POST(request: Request) {
 
   const duel = await createDuel(session, paid ? STAKE_LAMPORTS : 0);
   return Response.json({
-    duel: duel ? publicDuel(duel, session.userKey) : null,
+    duel: duel ? await duelCard(duel, session.userKey) : null,
     payment: paid
       ? {
           treasury: treasuryAddress(),

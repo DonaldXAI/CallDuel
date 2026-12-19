@@ -1,6 +1,6 @@
 import { STAKE_LAMPORTS } from "@/lib/cherry";
 import { sql } from "@/lib/db";
-import { getDuel, markCreatorPaid, publicDuel } from "@/lib/duels";
+import { duelCard, getDuel, markCreatorPaid } from "@/lib/duels";
 import { assertSameOriginWrite, blockedCountryResponse } from "@/lib/http";
 import { readSession } from "@/lib/session";
 import { verifyEntryPayment } from "@/lib/solana-server";
@@ -36,5 +36,5 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   );
   await markCreatorPaid(id, body.signature);
   const fresh = await getDuel(id);
-  return Response.json({ duel: fresh ? publicDuel(fresh, session.userKey) : null });
+  return Response.json({ duel: fresh ? await duelCard(fresh, session.userKey) : null });
 }

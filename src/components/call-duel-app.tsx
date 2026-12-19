@@ -13,14 +13,16 @@ import {
   useCherryApp,
   useCherryDisplayContext,
   useCherryMiniApp,
+  useCherryBlink,
   useCherryNavigate,
+  useCherryShare,
   useCherryUser,
 } from "@cherrydotfun/miniapp-sdk/react";
 import { withAppReference, withTransactionLabel } from "@cherrydotfun/miniapp-sdk/solana";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { APP_ID, PRIVACY_URL, STAKE_LAMPORTS, TERMS_URL } from "@/lib/cherry";
-import { api, setSessionToken } from "@/lib/api-client";
+import { api, restoreSessionToken, setSessionToken } from "@/lib/api-client";
 import { copyFor } from "@/lib/i18n";
 import { targetsForSeed, type Tap } from "@/lib/game";
 import { walletErrorMessage } from "@/lib/wallet-errors";
@@ -38,21 +40,38 @@ type UserView = {
   guest: boolean;
 };
 
+type PlayerCard = {
+  userKey: string;
+  displayName: string;
+  handle: string | null;
+  avatarUrl: string | null;
+};
+
 type DuelView = {
   id: string;
   status: string;
+  kind: "practice" | "free" | "ranked";
   stakeLamports: number;
   seed: string | null;
   creatorKey: string;
   opponentKey: string | null;
   creatorMs: number | null;
   opponentMs: number | null;
+  creatorHits: number | null;
+  opponentHits: number | null;
   winnerKey: string | null;
   youAreCreator: boolean;
   yourMs: number | null;
   theirMs: number | null;
+  yourHits: number | null;
+  theirHits: number | null;
   winnerLamports: number;
   commissionLamports: number;
+  expiresAt: string | null;
+  durationLabel: string;
+  tie: boolean;
+  creator: PlayerCard | null;
+  opponent: PlayerCard | null;
 };
 
 type BoardRow = {
@@ -66,15 +85,33 @@ type BoardRow = {
 
 type Screen = "home" | "play" | "duel" | "settings";
 
+function duelPathId(initialDuelId?: string) {
+  if (initialDuelId) return initialDuelId;
+  if (typeof window === "undefined") return null;
+  const match = window.location.pathname.match(/^\/duel\/([^/]+)/);
+  return match?.[1] ?? null;
+}
+
+function countdown(expiresAt: string | null) {
+  if (!expiresAt) return null;
+  const ms = new Date(expiresAt).getTime() - Date.now();
+  if (ms <= 0) return "Expired";
+  const hours = Math.floor(ms / 3_600_000);
+  const minutes = Math.floor((ms % 3_600_000) / 60_000);
+  return hours > 0 ? `${hours}h ${minutes}m left` : `${minutes}m left`;
+}
+
 const sol = (lamports: number) => `${(lamports / 1_000_000_000).toFixed(2)} SOL`;
 
-export function CallDuelApp() {
+export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
   const inCherry = isInsideCherry();
   const { isReady, launchToken, error: cherryError } = useCherryMiniApp();
   const cherryUser = useCherryUser();
   const display = useCherryDisplayContext();
   const cherry = useCherryApp();
   const navigate = useCherryNavigate();
+  const share = useCherryShare();
+  const blink = useCherryBlink();
   const wallet = useWallet();
   const { connection } = useConnection();
   const copy = copyFor(display.locale);
@@ -95,6 +132,9 @@ export function CallDuelApp() {
   const [ageOk, setAgeOk] = useState(false);
   const [pay, setPay] = useState<null | { duelId: string; kind: "create" | "join"; treasury: string }>(null);
   const [paying, setPaying] = useState(false);
+  const [nowTick, setNowTick] = useState(0);
+  const linkedId = blink?.route?.match(/\/duel\/([^/?]+)/)?.[1] || duelPathId(initialDuelId);
+  const openedLink = useRef<string | null>(null);
 
   useEffect(() => {
     applyCherryContextToDocument({ locale: display.locale, colorScheme: display.colorScheme ?? "dark" });
@@ -130,6 +170,14 @@ export function CallDuelApp() {
           return;
         }
         if (inCherry) return;
+        if (restoreSessionToken()) {
+          try {
+            await refresh();
+            return;
+          } catch {
+            setSessionToken(null);
+          }
+        }
         const guest = await fetch("/api/auth/guest", { method: "POST" }).then(async (r) => {
           const body = await r.json();
           if (!r.ok) throw new Error(body.error || "Could not start a guest session");
@@ -148,12 +196,6 @@ export function CallDuelApp() {
       cancelled = true;
     };
   }, [inCherry, refresh]);
-
-  useEffect(() => {
-    if (!inCherry || !cherryError) return;
-    setNotice("Cherry did not finish signing you in. Close the app and open it again.");
-    setBooting(false);
-  }, [inCherry, cherryError]);
 
   useEffect(() => {
     if (!inCherry || !isReady || !launchToken) return;
@@ -182,9 +224,26 @@ export function CallDuelApp() {
     };
   }, [inCherry, isReady, launchToken, refresh]);
 
+  const cherryNotice =
+    inCherry && cherryError ? "Cherry did not finish signing you in. Close the app and open it again." : null;
+  const shownNotice = notice ?? cherryNotice;
+  const showSkeleton = (booting && !cherryError) || !user;
+
+  useEffect(() => {
+    if (!user || !linkedId || openedLink.current === linkedId) return;
+    openedLink.current = linkedId;
+    api<{ duel: DuelView }>(`/api/duels/${linkedId}`)
+      .then((body) => {
+        setActive(body.duel);
+        setScreen("duel");
+      })
+      .catch((error: unknown) => setNotice(error instanceof Error ? error.message : "Duel not found"));
+  }, [user, linkedId]);
+
   useEffect(() => {
     if (screen !== "duel" || !active) return;
     const timer = window.setInterval(() => {
+      setNowTick((value) => value + 1);
       api<{ duel: DuelView }>(`/api/duels/${active.id}`)
         .then((body) => setActive(body.duel))
         .catch(() => undefined);
@@ -206,6 +265,8 @@ export function CallDuelApp() {
     setNotice(null);
     const body = await api<{ duel: DuelView }>("/api/duels", { method: "POST", body: JSON.stringify({ practice: true }) });
     setActive(body.duel);
+    openedLink.current = body.duel.id;
+    window.history.replaceState(null, "", `/duel/${body.duel.id}`);
     setScreen("play");
   }
 
@@ -225,6 +286,8 @@ export function CallDuelApp() {
       return;
     }
     setActive(body.duel);
+    openedLink.current = body.duel.id;
+    window.history.replaceState(null, "", `/duel/${body.duel.id}`);
     setScreen("duel");
     await refresh();
   }
@@ -246,8 +309,32 @@ export function CallDuelApp() {
     }
     const body = await api<{ duel: DuelView }>(`/api/duels/${duel.id}/join`, { method: "POST", body: JSON.stringify({}) });
     setActive(body.duel);
+    openedLink.current = body.duel.id;
+    window.history.replaceState(null, "", `/duel/${body.duel.id}`);
     setScreen("duel");
     await refresh();
+  }
+
+  async function shareDuel(duel: DuelView) {
+    const route = `/duel/${duel.id}`;
+    const url = `${window.location.origin}${route}`;
+    if (inCherry) {
+      try {
+        const result = await share({
+          route,
+          params: { duelId: duel.id, kind: duel.kind, status: duel.status },
+          caption: duel.status === "done" ? "CallDuel result" : "CallDuel challenge",
+          height: "tall",
+          previewable: true,
+        });
+        if (!result.shared) setNotice("Share cancelled.");
+        return;
+      } catch {
+        // Copy the deep link when the Cherry share sheet is unavailable.
+      }
+    }
+    await navigator.clipboard.writeText(url);
+    setNotice(copy.copied);
   }
 
   async function confirmPay() {
@@ -289,6 +376,8 @@ export function CallDuelApp() {
       });
       setPay(null);
       setActive(body.duel);
+      openedLink.current = body.duel.id;
+      window.history.replaceState(null, "", `/duel/${body.duel.id}`);
       setScreen("duel");
       await refresh();
     } catch (error) {
@@ -329,18 +418,24 @@ export function CallDuelApp() {
         </Button>
       </header>
 
-      {notice && (
+      {shownNotice && (
         <p role="status" className="mb-3 rounded-xl bg-muted px-3 py-2 text-sm">
-          {notice}
+          {shownNotice}
         </p>
       )}
 
-      {booting || !user ? (
+      {showSkeleton ? (
         <HomeSkeleton />
       ) : screen === "play" && active?.seed ? (
         <PlayRun
           seed={active.seed}
           copyHit={copy.hit}
+          onHit={(hits) => {
+            void api(`/api/duels/${active.id}/progress`, {
+              method: "POST",
+              body: JSON.stringify({ hits }),
+            }).catch(() => undefined);
+          }}
           onDone={async (taps, elapsedMs) => {
             const body = await api<{ duel: DuelView }>(`/api/duels/${active.id}/score`, {
               method: "POST",
@@ -357,15 +452,26 @@ export function CallDuelApp() {
           duel={active}
           copy={copy}
           userKey={user.userKey}
+          tick={nowTick}
           onPlay={() => setScreen("play")}
+          onAccept={() => void join(active).catch((e) => setNotice(e.message))}
+          onShare={() => void shareDuel(active).catch((e) => setNotice(e.message))}
+          onRematch={() => void startDuel(active.kind === "ranked").catch((e) => setNotice(e.message))}
           onBack={() => {
+            setNotice(null);
+            window.history.replaceState(null, "", "/");
             setScreen("home");
             void refresh();
           }}
           onCancel={async () => {
-            await api(`/api/duels/${active.id}`, { method: "DELETE" });
-            setScreen("home");
-            await refresh();
+            try {
+              await api(`/api/duels/${active.id}`, { method: "DELETE" });
+              window.history.replaceState(null, "", "/");
+              setScreen("home");
+              await refresh();
+            } catch (error) {
+              setNotice(error instanceof Error ? error.message : "Could not cancel");
+            }
           }}
         />
       ) : screen === "settings" ? (
@@ -414,8 +520,22 @@ export function CallDuelApp() {
 
           <Board title={copy.openDuels} empty={copy.emptyOpen} rows={open.map((duel) => (
             <li key={duel.id} className="flex items-center justify-between gap-2 rounded-xl bg-card px-3 py-2">
-              <span className="text-sm">{duel.stakeLamports > 0 ? sol(duel.stakeLamports) : "Free"} · {copy.waiting}</span>
-              <Button className="min-h-11" onClick={() => void join(duel).catch((e) => setNotice(e.message))}>{copy.join}</Button>
+              <button
+                type="button"
+                className="min-h-11 min-w-0 flex-1 text-left"
+                onClick={() => {
+                  setActive(duel);
+                  openedLink.current = duel.id;
+                  window.history.replaceState(null, "", `/duel/${duel.id}`);
+                  setScreen("duel");
+                }}
+              >
+                <span className="block truncate text-sm">{duel.creator?.displayName ?? "Challenger"}</span>
+                <span className="block text-xs text-muted-foreground">
+                  {duel.kind === "ranked" ? sol(duel.stakeLamports) : "Free"} · {duel.durationLabel} · {countdown(duel.expiresAt) ?? copy.waiting}
+                </span>
+              </button>
+              <Button className="min-h-11" onClick={() => void join(duel).catch((e) => setNotice(e.message))}>{copy.accept}</Button>
             </li>
           ))} />
 
@@ -426,11 +546,13 @@ export function CallDuelApp() {
                 className="flex min-h-11 w-full items-center justify-between rounded-xl bg-card px-3 py-2 text-left text-sm"
                 onClick={() => {
                   setActive(duel);
+                  openedLink.current = duel.id;
+                  window.history.replaceState(null, "", `/duel/${duel.id}`);
                   setScreen(duel.yourMs === null && (duel.status === "live" || duel.status === "practice") ? "play" : "duel");
                 }}
               >
-                <span>{duel.status}</span>
-                <span>{duel.yourMs !== null ? `${duel.yourMs} ms` : copy.play}</span>
+                <span>{duel.kind} · {duel.status}</span>
+                <span>{duel.yourMs !== null ? `${duel.yourMs} ms` : duel.status === "open" ? copy.waiting : copy.play}</span>
               </button>
             </li>
           ))} />
@@ -532,32 +654,97 @@ function DuelPanel({
   duel,
   copy,
   userKey,
+  tick,
   onPlay,
+  onAccept,
+  onShare,
+  onRematch,
   onBack,
   onCancel,
 }: {
   duel: DuelView;
   copy: ReturnType<typeof copyFor>;
   userKey: string;
+  tick: number;
   onPlay: () => void;
+  onAccept: () => void;
+  onShare: () => void;
+  onRematch: () => void;
   onBack: () => void;
   onCancel: () => void;
 }) {
-  const canPlay = duel.yourMs === null && (duel.status === "live" || duel.status === "practice" || duel.status === "open");
+  void tick;
+  const participant = duel.creatorKey === userKey || duel.opponentKey === userKey;
+  const canPlay = participant && duel.yourMs === null && (duel.status === "live" || duel.status === "practice");
+  const canAccept = !participant && duel.status === "open";
+  const finished = duel.status === "done" || duel.status === "payout_pending";
+  const challenger = duel.creator;
   return (
     <section className="flex flex-col gap-3">
-      <h1 className="text-xl font-semibold">{duel.status === "practice" ? copy.practice : copy.title}</h1>
-      <p className="text-sm text-muted-foreground">
-        {copy.you}: {duel.yourMs !== null ? `${duel.yourMs} ms` : "—"} · {copy.rival}: {duel.theirMs !== null ? `${duel.theirMs} ms` : "—"}
-      </p>
-      {duel.winnerKey && (
-        <p className="text-sm">{duel.winnerKey === userKey ? "You won this duel." : "Your rival won this duel."}</p>
+      <div className="rounded-2xl bg-card p-4">
+        <div className="flex items-center gap-3">
+          {challenger?.avatarUrl ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={challenger.avatarUrl} alt="" className="size-11 rounded-full object-cover" />
+          ) : (
+            <div className="size-11 rounded-full bg-muted" />
+          )}
+          <div className="min-w-0">
+            <p className="truncate text-base font-semibold">{challenger?.displayName ?? "Challenger"}</p>
+            <p className="truncate text-xs text-muted-foreground">
+              {challenger?.handle ? `@${challenger.handle}` : duel.kind} · {duel.durationLabel}
+            </p>
+          </div>
+        </div>
+        <p className="mt-3 text-sm text-muted-foreground">
+          {duel.kind === "ranked" ? `${sol(duel.stakeLamports)} entry` : duel.kind === "practice" ? copy.practice : "Free skill duel"}
+          {duel.status === "open" && countdown(duel.expiresAt) ? ` · ${countdown(duel.expiresAt)}` : ""}
+        </p>
+        {duel.status === "live" && (
+          <p className="mt-2 text-sm">
+            {copy.live}: {copy.you} {duel.yourHits ?? 0}/10 · {copy.rival} {duel.theirHits ?? 0}/10
+          </p>
+        )}
+      </div>
+
+      {(duel.yourMs !== null || duel.theirMs !== null || finished) && (
+        <p className="text-sm text-muted-foreground">
+          {copy.you}: {duel.yourMs !== null ? `${duel.yourMs} ms` : "—"} · {copy.rival}: {duel.theirMs !== null ? `${duel.theirMs} ms` : "—"}
+        </p>
+      )}
+
+      {finished && duel.kind !== "practice" && (
+        <p className="text-base font-semibold">
+          {duel.tie ? copy.tie : duel.winnerKey === userKey ? copy.won : participant ? copy.lost : "Result"}
+        </p>
+      )}
+      {duel.status === "done" && duel.kind === "practice" && duel.yourMs !== null && (
+        <p className="text-base font-semibold">{duel.yourMs} ms</p>
       )}
       {duel.status === "live" && duel.yourMs !== null && duel.theirMs === null && (
         <p className="text-sm text-muted-foreground">Your run is in. Waiting for your rival.</p>
       )}
-      {canPlay && duel.status !== "open" && (
+      {duel.status === "payout_pending" && (
+        <p className="text-sm text-muted-foreground">The result is set. The payout will retry shortly.</p>
+      )}
+      {(duel.status === "expired" || duel.status === "refund_pending") && (
+        <p className="text-sm text-muted-foreground">{copy.expired}</p>
+      )}
+      {duel.status === "cancelled" && <p className="text-sm text-muted-foreground">This duel was cancelled.</p>}
+
+      {canAccept && (
+        <Button className="min-h-11" onClick={onAccept}>{copy.accept}</Button>
+      )}
+      {canPlay && (
         <Button className="min-h-11" onClick={onPlay}>{copy.play}</Button>
+      )}
+      {duel.status !== "practice" && (
+        <Button variant="secondary" className="min-h-11" onClick={onShare}>{copy.share}</Button>
+      )}
+      {finished && (
+        <Button variant="outline" className="min-h-11" onClick={onRematch}>
+          {duel.kind === "practice" ? copy.newDuel : copy.rematch}
+        </Button>
       )}
       {duel.youAreCreator && (duel.status === "open" || duel.status === "awaiting_payment") && (
         <Button variant="outline" className="min-h-11" onClick={onCancel}>{copy.cancel}</Button>
@@ -570,11 +757,13 @@ function DuelPanel({
 function PlayRun({
   seed,
   copyHit,
+  onHit,
   onDone,
   onError,
 }: {
   seed: string;
   copyHit: string;
+  onHit: (hits: number) => void;
   onDone: (taps: Tap[], elapsedMs: number) => Promise<void>;
   onError: (message: string) => void;
 }) {
@@ -601,6 +790,7 @@ function PlayRun({
     if (!hit) return;
     const next = index + 1;
     setIndex(next);
+    onHit(next);
     if (next === targets.length) {
       try {
         await onDone(taps.current, t);

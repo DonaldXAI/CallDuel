@@ -2,6 +2,16 @@ let sessionToken: string | null = null;
 
 export function setSessionToken(token: string | null) {
   sessionToken = token;
+  if (typeof window === "undefined") return;
+  if (token) window.sessionStorage.setItem("callduel.session", token);
+  else window.sessionStorage.removeItem("callduel.session");
+}
+
+export function restoreSessionToken() {
+  if (sessionToken) return sessionToken;
+  if (typeof window === "undefined") return null;
+  sessionToken = window.sessionStorage.getItem("callduel.session");
+  return sessionToken;
 }
 
 export function getSessionToken() {

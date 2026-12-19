@@ -1,5 +1,5 @@
 import { scoreRun, type Tap } from "@/lib/game";
-import { getDuel, publicDuel, submitScore } from "@/lib/duels";
+import { duelCard, getDuel, submitScore } from "@/lib/duels";
 import { assertSameOriginWrite, blockedCountryResponse } from "@/lib/http";
 import { readSession } from "@/lib/session";
 
@@ -21,5 +21,5 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   if (!scored.ok) return Response.json({ error: scored.error }, { status: 400 });
   const result = await submitScore(id, session, scored.ms);
   if ("error" in result && result.error) return Response.json({ error: result.error }, { status: 409 });
-  return Response.json({ duel: result.duel ? publicDuel(result.duel, session.userKey) : null, ms: scored.ms });
+  return Response.json({ duel: result.duel ? await duelCard(result.duel, session.userKey) : null, ms: scored.ms });
 }
