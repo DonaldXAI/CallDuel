@@ -33,6 +33,7 @@ export type Copy = {
   hit: string;
   reports: string;
   limits: string;
+  token: string;
   outside: string;
   loadingName: string;
   signingIn: string;
@@ -92,6 +93,7 @@ const en: Copy = {
   hit: "Tap the lit target",
   reports: "Reports about this app are handled within 72 hours. Reach the developer from the app page in Cherry.",
   limits: "Unverified limit: up to $50 per transaction and $50 per wallet per day. No token approvals.",
+  token: "Primary token",
   outside: "You are outside Cherry, so this visit is a guest session. Open CallDuel in Cherry to use your signed-in wallet.",
   loadingName: "Loading player",
   signingIn: "Signing you in…",

@@ -18,7 +18,7 @@ import {
   useCherryShare,
 } from "@cherrydotfun/miniapp-sdk/react";
 import { withAppReference, withTransactionLabel } from "@cherrydotfun/miniapp-sdk/solana";
-import { APP_ID, PRIVACY_URL, STAKE_LAMPORTS, TERMS_URL } from "@/lib/cherry";
+import { APP_ID, PRIVACY_URL, STAKE_LAMPORTS, TERMS_URL, TOKEN_DECIMALS, TOKEN_MINT, TOKEN_SYMBOL } from "@/lib/cherry";
 import { api, restoreSessionToken, setSessionToken } from "@/lib/api-client";
 import { copyFor } from "@/lib/i18n";
 import { targetsForSeed, type Tap } from "@/lib/game";
@@ -611,6 +611,12 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
             <Stat label="Wins" value={String(user.wins)} />
             <Stat label="Losses" value={String(user.losses)} />
             <Stat label="Best" value={user.bestMs ? `${user.bestMs}` : "—"} suffix={user.bestMs ? "ms" : undefined} />
+          </div>
+          <div className="border border-white/8 px-3 py-2">
+            <p className="text-[10px] tracking-wide text-muted-foreground uppercase">{copy.token}</p>
+            <p className="font-display text-sm font-bold text-lime">${TOKEN_SYMBOL}</p>
+            <p className="num mt-1 break-all text-[11px] text-cyan">{TOKEN_MINT}</p>
+            <p className="num mt-1 text-[11px] text-muted-foreground">{TOKEN_DECIMALS} decimals · Solana</p>
           </div>
           <p className="text-sm text-muted-foreground">{copy.limits}</p>
           <p className="text-sm text-muted-foreground">{copy.reports}</p>
