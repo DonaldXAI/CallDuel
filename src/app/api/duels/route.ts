@@ -4,7 +4,7 @@ import { assertSameOriginWrite, blockedCountryResponse, requestAddress } from "@
 import { ageAttested, hashNetwork } from "@/lib/session";
 import { entryAmountError, formatRhive, parseEntryAmount, rankedEntryDefault, rhiveMint, rhiveToBaseUnits } from "@/lib/rhive";
 import { readSession } from "@/lib/session";
-import { assertEntryWithinLimit, ensureTreasuryReady, rhiveDecimals, treasuryAddress } from "@/lib/solana-server";
+import { assertDailyWithinLimit, assertEntryWithinLimit, ensureTreasuryReady, rhiveDecimals, treasuryAddress } from "@/lib/solana-server";
 
 export async function GET(request: Request) {
   const blocked = await blockedCountryResponse(request);
@@ -94,9 +94,9 @@ export async function POST(request: Request) {
       [session.paymentWallet],
     );
     const nextSpend = Number(spent[0]?.total ?? 0) / 10 ** decimals + entryAmount;
-    const dailyError = await assertEntryWithinLimit(nextSpend);
+    const dailyError = await assertDailyWithinLimit(nextSpend);
     if (dailyError) {
-      return Response.json({ error: "This wallet is at today's entry cap. Try again tomorrow." }, { status: 409 });
+      return Response.json({ error: dailyError }, { status: 409 });
     }
   }
 

@@ -92,7 +92,7 @@ const en: Copy = {
   back: "Back",
   hit: "Tap the lit target",
   reports: "Reports about this app are handled within 72 hours. Reach the developer from the app page in Cherry.",
-  limits: "Unverified limit: up to $50 per transaction and $50 per wallet per day. No token approvals.",
+  limits: "Verified limit: up to $1,000 per transaction and $5,000 per wallet per day. No token approvals.",
   token: "Primary token",
   outside: "You are outside Cherry, so this visit is a guest session. Open CallDuel in Cherry to use your signed-in wallet.",
   loadingName: "Loading player",

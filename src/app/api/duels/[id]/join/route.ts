@@ -3,7 +3,7 @@ import { assertSameOriginWrite, blockedCountryResponse, requestAddress } from "@
 import { ageAttested, hashNetwork } from "@/lib/session";
 import { rhiveToBaseUnits } from "@/lib/rhive";
 import { readSession } from "@/lib/session";
-import { assertEntryWithinLimit, rhiveDecimals, verifyEntryPayment } from "@/lib/solana-server";
+import { assertDailyWithinLimit, assertEntryWithinLimit, rhiveDecimals, verifyEntryPayment } from "@/lib/solana-server";
 import { recordSpend, signatureUsed, spendOwner } from "@/lib/spends";
 import { sql } from "@/lib/db";
 
@@ -63,10 +63,12 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
           where wallet = $1 and created_at >= date_trunc('day', now() at time zone 'utc')`,
         [payer],
       );
+      const entryError = await assertEntryWithinLimit(stake);
+      if (entryError) return Response.json({ error: entryError }, { status: 409 });
       const nextSpend = Number(spent[0]?.total ?? 0) / 10 ** decimals + stake;
-      const dailyError = await assertEntryWithinLimit(nextSpend);
+      const dailyError = await assertDailyWithinLimit(nextSpend);
       if (dailyError) {
-        return Response.json({ error: "This wallet is at today's entry cap. Try again tomorrow." }, { status: 409 });
+        return Response.json({ error: dailyError }, { status: 409 });
       }
     }
     const problem = await verifyEntryPayment({

@@ -16,7 +16,7 @@ import {
   TokenAccountNotFoundError,
 } from "@solana/spl-token";
 import { getAppReferenceKey, withAppReference } from "@cherrydotfun/miniapp-sdk/solana";
-import { APP_ID, MAX_OUTFLOW_USD, TOKEN_DECIMALS } from "@/lib/cherry";
+import { APP_ID, MAX_DAILY_OUTFLOW_USD, MAX_OUTFLOW_USD, TOKEN_DECIMALS } from "@/lib/cherry";
 import { rhiveMint, rhiveToBaseUnits } from "@/lib/rhive";
 
 const MIN_TREASURY_SOL_LAMPORTS = 10_000_000;
@@ -71,13 +71,28 @@ export async function rhivePriceUsd(): Promise<number | null> {
   }
 }
 
-export async function assertEntryWithinLimit(amountRhive: number): Promise<string | null> {
-  if (amountRhive <= 0) return null;
+async function usdValue(amountRhive: number): Promise<number | string> {
   const price = await rhivePriceUsd();
   if (price === null) return "$RHIVE price is unavailable. Try a ranked duel again shortly.";
-  const usd = amountRhive * price;
+  return amountRhive * price;
+}
+
+export async function assertEntryWithinLimit(amountRhive: number): Promise<string | null> {
+  if (amountRhive <= 0) return null;
+  const usd = await usdValue(amountRhive);
+  if (typeof usd === "string") return usd;
   if (usd > MAX_OUTFLOW_USD) {
     return `This entry is about $${usd.toFixed(2)}, above the $${MAX_OUTFLOW_USD} cap for this app.`;
+  }
+  return null;
+}
+
+export async function assertDailyWithinLimit(amountRhive: number): Promise<string | null> {
+  if (amountRhive <= 0) return null;
+  const usd = await usdValue(amountRhive);
+  if (typeof usd === "string") return usd;
+  if (usd > MAX_DAILY_OUTFLOW_USD) {
+    return "This wallet is at today's entry cap. Try again tomorrow.";
   }
   return null;
 }

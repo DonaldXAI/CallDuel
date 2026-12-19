@@ -27,7 +27,7 @@ env -u DATABASE_URL npm start -- -H 127.0.0.1 -p 43147
 - HTML responses send `Content-Security-Policy: frame-ancestors 'self' https://chat.cherry.fun https://cherry.fun https://*.cherry.fun` and no `X-Frame-Options`.
 - Inside Cherry, the launch token is exchanged once at `POST /api/auth/cherry`. The backend verifies it with `verifyLaunchToken` and keys the account by `cherry_id ?? sub`.
 - The session token stays in memory and is sent as `Authorization: Bearer …`.
-- Every user payment is labeled, stays under the unverified $50 limits, and carries the app reference key.
+- Every user payment is labeled, stays under the verified Cherry limits of $1,000 per transaction and $5,000 per wallet per day, and carries the app reference key.
 
 Optional environment:
 

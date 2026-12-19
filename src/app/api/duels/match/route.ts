@@ -2,7 +2,7 @@ import { duelCard, reserveRankedMatch } from "@/lib/duels";
 import { assertSameOriginWrite, blockedCountryResponse, requestAddress } from "@/lib/http";
 import { parseEntryAmount, rankedEntryDefault, rhiveMint, rhiveToBaseUnits } from "@/lib/rhive";
 import { ageAttested, hashNetwork, readSession } from "@/lib/session";
-import { rhiveDecimals, treasuryAddress } from "@/lib/solana-server";
+import { assertEntryWithinLimit, rhiveDecimals, treasuryAddress } from "@/lib/solana-server";
 
 export async function POST(request: Request) {
   const cross = assertSameOriginWrite(request);
@@ -23,6 +23,8 @@ export async function POST(request: Request) {
   }
   const entry = parseEntryAmount(body.entryAmountRhive ?? rankedEntryDefault());
   if (entry === null) return Response.json({ error: "Enter a ranked entry in $RHIVE." }, { status: 400 });
+  const limitError = await assertEntryWithinLimit(entry);
+  if (limitError) return Response.json({ error: limitError }, { status: 409 });
   const reserved = await reserveRankedMatch(session, entry, await hashNetwork(requestAddress(request)));
   if ("error" in reserved && reserved.error) return Response.json({ error: reserved.error }, { status: 409 });
   const duel = reserved.duel;
