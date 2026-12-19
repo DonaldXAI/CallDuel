@@ -378,28 +378,41 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
     await refresh();
   }
 
+  async function findMatch() {
+    setNotice(null);
+    if (!ageOk) {
+      setNotice(copy.age);
+      return;
+    }
+    await api("/api/age", { method: "POST", body: JSON.stringify({ confirmed: true }) });
+    const amount = parseEntryAmount(entryAmount);
+    if (amount === null || amount < rankedMin || amount > rankedMax) {
+      setNotice(`Ranked entry must be between ${rhive(rankedMin)} and ${rhive(rankedMax)}.`);
+      return;
+    }
+    const body = await api<{
+      duel: DuelView;
+      payment: { treasury: string; mint?: string; amountRhive: number; baseUnits: string };
+    }>("/api/duels/match", {
+      method: "POST",
+      body: JSON.stringify({ ageConfirmed: true, entryAmountRhive: amount }),
+    });
+    setPay({
+      duelId: body.duel.id,
+      kind: "join",
+      treasury: body.payment.treasury,
+      amountRhive: body.payment.amountRhive,
+      mint: body.payment.mint || tokenMint,
+      decimals: tokenDecimals,
+      baseUnits: body.payment.baseUnits,
+    });
+    adoptDuel(body.duel);
+  }
+
   async function join(duel: DuelView) {
     setNotice(null);
     if (duel.entryAmountRhive > 0) {
-      if (!ageOk) {
-        setNotice(copy.age);
-        return;
-      }
-      await api("/api/age", { method: "POST", body: JSON.stringify({ confirmed: true }) });
-      if (!treasury) {
-        setNotice(copy.paidClosed);
-        return;
-      }
-      setPay({
-        duelId: duel.id,
-        kind: "join",
-        treasury,
-        amountRhive: duel.entryAmountRhive,
-        mint: tokenMint,
-        decimals: tokenDecimals,
-        baseUnits: rhiveToBaseUnits(duel.entryAmountRhive, tokenDecimals).toString(),
-      });
-      adoptDuel(duel);
+      setNotice("Ranked duels are matched automatically. Use Find match.");
       return;
     }
     const body = await api<{ duel: DuelView }>(`/api/duels/${duel.id}/join`, { method: "POST", body: JSON.stringify({}) });
@@ -744,6 +757,10 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
               type="button"
               className="glass min-h-11 text-xs font-bold tracking-wide text-cyan"
               onClick={() => {
+                if (mode === "ranked") {
+                  void findMatch().catch((e) => setNotice(e.message));
+                  return;
+                }
                 const next = open[0];
                 if (!next) {
                   setNotice(copy.noOpen);
@@ -752,7 +769,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
                 void join(next).catch((e) => setNotice(e.message));
               }}
             >
-              {copy.quickJoin}
+              {mode === "ranked" ? "Find match" : copy.quickJoin}
             </button>
             <button type="button" className="glass min-h-11 text-xs font-bold tracking-wide" onClick={() => void startPractice().catch((e) => setNotice(e.message))}>
               {copy.practice}
@@ -1021,7 +1038,7 @@ function DuelPanel({
   void tick;
   const participant = duel.creatorKey === userKey || duel.opponentKey === userKey;
   const canPlay = participant && duel.yourMs === null && (duel.status === "live" || duel.status === "practice");
-  const canAccept = !participant && duel.status === "open";
+  const canAccept = !participant && duel.status === "open" && duel.entryAmountRhive <= 0;
   const finished = duel.status === "done" || duel.status === "payout_pending" || duel.status === "paying" || duel.status === "settling";
   const youLead = leadSide(duel);
   const left = remainingMs(duel.expiresAt);
@@ -1070,6 +1087,9 @@ function DuelPanel({
       )}
       {duel.status === "cancelled" && <p className="text-sm text-muted-foreground">This duel was cancelled.</p>}
 
+      {!participant && duel.status === "open" && duel.entryAmountRhive > 0 && (
+        <p className="text-sm text-muted-foreground">Ranked duels are matched automatically. Use Find match.</p>
+      )}
       {canAccept && (
         <button type="button" className="cta-lime min-h-12 font-display text-sm font-bold tracking-[0.14em]" onClick={onAccept}>{copy.accept}</button>
       )}

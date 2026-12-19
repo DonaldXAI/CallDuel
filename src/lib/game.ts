@@ -40,6 +40,15 @@ export function targetHit(seed: string, hits: number, x: number, y: number): boo
   return Math.hypot(x - target.x, y - target.y) <= 9;
 }
 
+export function reactionFloorMs(seed: string, hits: number): number {
+  const targets = targetsForSeed(seed);
+  const next = targets[hits];
+  if (!next) return 180;
+  const prev = hits === 0 ? { x: 50, y: 50 } : targets[hits - 1];
+  const distance = Math.hypot(next.x - prev.x, next.y - prev.y);
+  return Math.round(280 + distance * 2.8);
+}
+
 export function scoreRun(seed: string, taps: Tap[], serverElapsedMs: number): { ok: true; ms: number } | { ok: false; error: string } {
   if (!Array.isArray(taps) || taps.length < TARGET_COUNT) {
     return { ok: false, error: "The run is incomplete." };

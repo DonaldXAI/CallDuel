@@ -30,6 +30,10 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const stake = rankedEntry(duel);
   let signature: string | null = null;
   if (stake > 0) {
+    const reserved = duel.reserved_by === session.userKey && duel.reserved_until && new Date(duel.reserved_until).getTime() > Date.now();
+    if (!reserved) {
+      return Response.json({ error: "Ranked duels are matched automatically. Use Find match." }, { status: 409 });
+    }
     if (session.guest) return Response.json({ error: "Paid duels open inside Cherry." }, { status: 403 });
     if (!body.ageConfirmed || !ageAttested(session)) {
       return Response.json({ error: "Confirm you are 18 or older before a paid duel." }, { status: 403 });
