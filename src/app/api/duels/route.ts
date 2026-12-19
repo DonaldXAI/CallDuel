@@ -1,9 +1,9 @@
-import { STAKE_LAMPORTS } from "@/lib/cherry";
 import { createDuel, createPractice, duelCard, listMine, listOpenDuels } from "@/lib/duels";
-import { assertSameOriginWrite, blockedCountryResponse } from "@/lib/http";
-import { readSession } from "@/lib/session";
-import { assertStakeWithinLimit, treasuryAddress } from "@/lib/solana-server";
 import { sql } from "@/lib/db";
+import { assertSameOriginWrite, blockedCountryResponse } from "@/lib/http";
+import { entryAmountError, formatRhive, parseEntryAmount, rankedEntryDefault, rhiveMint, rhiveToBaseUnits } from "@/lib/rhive";
+import { readSession } from "@/lib/session";
+import { assertEntryWithinLimit, ensureTreasuryReady, rhiveDecimals, treasuryAddress } from "@/lib/solana-server";
 
 export async function GET(request: Request) {
   const blocked = await blockedCountryResponse(request);
@@ -29,6 +29,7 @@ export async function POST(request: Request) {
     practice?: boolean;
     paid?: boolean;
     ageConfirmed?: boolean;
+    entryAmountRhive?: number;
   };
 
   if (body.practice) {
@@ -37,6 +38,7 @@ export async function POST(request: Request) {
   }
 
   const paid = Boolean(body.paid);
+  let entryAmount = 0;
   if (paid) {
     if (session.guest || !session.paymentWallet) {
       return Response.json({ error: "Paid duels open inside Cherry, with your wallet already connected." }, { status: 403 });
@@ -47,26 +49,37 @@ export async function POST(request: Request) {
     if (!treasuryAddress()) {
       return Response.json({ error: "Paid duels are not open yet. Practice and free duels still are." }, { status: 409 });
     }
-    const limitError = await assertStakeWithinLimit(STAKE_LAMPORTS);
+    entryAmount = parseEntryAmount(body.entryAmountRhive ?? rankedEntryDefault()) ?? 0;
+    const amountError = entryAmountError(entryAmount || null);
+    if (amountError) return Response.json({ error: amountError }, { status: 400 });
+    const limitError = await assertEntryWithinLimit(entryAmount);
     if (limitError) return Response.json({ error: limitError }, { status: 409 });
+    const treasuryError = await ensureTreasuryReady();
+    if (treasuryError) return Response.json({ error: treasuryError }, { status: 409 });
+
+    const decimals = await rhiveDecimals();
     const spent = await sql<{ total: string }>(
-      `select coalesce(sum(lamports), 0)::text as total from spends
+      `select coalesce(sum(rhive_base_units), 0)::text as total from spends
         where wallet = $1 and created_at >= date_trunc('day', now() at time zone 'utc')`,
       [session.paymentWallet],
     );
-    if (Number(spent[0]?.total ?? 0) + STAKE_LAMPORTS > 400_000_000) {
+    const nextSpend = Number(spent[0]?.total ?? 0) / 10 ** decimals + entryAmount;
+    const dailyError = await assertEntryWithinLimit(nextSpend);
+    if (dailyError) {
       return Response.json({ error: "This wallet is at today's entry cap. Try again tomorrow." }, { status: 409 });
     }
   }
 
-  const duel = await createDuel(session, paid ? STAKE_LAMPORTS : 0);
+  const duel = await createDuel(session, paid ? entryAmount : 0);
   return Response.json({
     duel: duel ? await duelCard(duel, session.userKey) : null,
     payment: paid
       ? {
           treasury: treasuryAddress(),
-          lamports: STAKE_LAMPORTS,
-          label: "Enter ranked duel: pay 0.02 SOL",
+          mint: rhiveMint(),
+          amountRhive: entryAmount,
+          baseUnits: rhiveToBaseUnits(entryAmount, await rhiveDecimals()).toString(),
+          label: `Enter ranked duel: pay ${formatRhive(entryAmount)}`,
         }
       : null,
   });

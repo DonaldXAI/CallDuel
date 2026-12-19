@@ -1,8 +1,8 @@
 # CallDuel
 
-CallDuel is a skill duel. Both players clear the same ten targets, and the faster clean run wins. Practice and free duels need no payment. A ranked duel asks each player to pay 0.02 SOL; the winner receives the pot minus a 10% commission, and a tie refunds both entries. Ranked play stays off until `DUEL_TREASURY_SECRET` is set.
+CallDuel is a skill duel. Both players clear the same ten targets, and the faster clean run wins. Practice and free duels need no payment. A ranked duel asks each player to pay the $RHIVE entry chosen for that duel; the winner receives the pot minus a 10% commission, and a tie refunds both entries. SOL is only for network fees and token-account rent. Ranked play stays off until `DUEL_TREASURY_SECRET` is set.
 
-The primary token is $RHIVE (RaidHive), mint `63F3fcfyxN29bunho5QgB1vWpkwCCRQs2ToFYhwbjupx`, with 6 decimals on Solana. Ranked entries still settle in SOL until an RHIVE entry amount is set.
+The primary token is $RHIVE (RaidHive), mint `63F3fcfyxN29bunho5QgB1vWpkwCCRQs2ToFYhwbjupx`, with 6 decimals on Solana. Ranked entries, payouts, and refunds transfer $RHIVE. SOL in the treasury wallet pays network fees and token-account rent.
 
 The app is built to open inside Cherry. Tapping Launch App signs the player in from the Cherry launch token and connects their wallet. CallDuel has no profile header, no login screen, and no wallet-connect button, and it never asks for a recovery phrase, private key, wallet password, or one-time code.
 
@@ -37,7 +37,12 @@ Optional environment:
 | `SESSION_SECRET` | Optional. When unset, the app generates a session secret and stores it in the database. |
 | `SOLANA_RPC_URL` | RPC for payment checks and payouts. Defaults to mainnet. |
 | `NEXT_PUBLIC_SOLANA_RPC_URL` | RPC the wallet adapter reads. |
-| `DUEL_TREASURY_SECRET` | Base64 or JSON byte array of the operator keypair that receives entries and pays winners. |
+| `DUEL_TREASURY_SECRET` | Base64 or JSON byte array of the operator keypair that receives $RHIVE entries and pays winners. Keep SOL in this wallet for fees and rent. |
+| `RHIVE_MINT` | Optional. Server mint. Defaults to `63F3fcfyxN29bunho5QgB1vWpkwCCRQs2ToFYhwbjupx`. |
+| `NEXT_PUBLIC_RHIVE_MINT` | Optional. Mint the wallet transaction uses. Set it to the same value as `RHIVE_MINT`. |
+| `RANKED_ENTRY_RHIVE` | Optional default ranked entry. Defaults to `1000`. |
+| `MIN_RANKED_ENTRY_RHIVE` | Optional minimum ranked entry. Defaults to `500`. |
+| `MAX_RANKED_ENTRY_RHIVE` | Optional maximum ranked entry. Defaults to `5000`. |
 
 After the app is deployed, add its URL in the Cherry Developer Portal, run the listing checks, and publish.
 

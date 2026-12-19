@@ -1,13 +1,14 @@
 import { randomBytes } from "node:crypto";
 import { sql } from "@/lib/db";
-import { COMMISSION_BPS, OPEN_DUEL_MS, STAKE_LAMPORTS, TARGET_COUNT } from "@/lib/cherry";
-import { sendFromTreasury, treasuryAddress } from "@/lib/solana-server";
+import { COMMISSION_BPS, OPEN_DUEL_MS, TARGET_COUNT } from "@/lib/cherry";
+import { sendRhiveFromTreasury, treasuryAddress } from "@/lib/solana-server";
 import type { SessionUser } from "@/lib/session";
 
 export type DuelRow = {
   id: string;
   status: string;
   stake_lamports: string | number;
+  entry_amount_rhive: string | number;
   seed: string;
   creator_key: string;
   opponent_key: string | null;
@@ -33,24 +34,29 @@ export type PlayerCard = {
   avatarUrl: string | null;
 };
 
+export function rankedEntry(row: DuelRow): number {
+  return Number(row.entry_amount_rhive ?? 0);
+}
+
 export function duelKind(row: DuelRow): "practice" | "free" | "ranked" {
   if (row.status === "practice" || row.id.startsWith("p")) return "practice";
-  return Number(row.stake_lamports) > 0 ? "ranked" : "free";
+  return rankedEntry(row) > 0 || Number(row.stake_lamports) > 0 ? "ranked" : "free";
 }
 
 export function publicDuel(row: DuelRow, viewer: string) {
-  const stake = Number(row.stake_lamports);
+  const stake = rankedEntry(row);
   const pot = stake * 2;
-  const commission = Math.floor((pot * COMMISSION_BPS) / 10_000);
+  const commission = Math.round(pot * COMMISSION_BPS) / 10_000;
   const participant = row.creator_key === viewer || row.opponent_key === viewer;
   return {
     id: row.id,
     status: row.status,
     kind: duelKind(row),
-    stakeLamports: stake,
-    potLamports: pot,
-    commissionLamports: commission,
-    winnerLamports: pot - commission,
+    stakeLamports: Number(row.stake_lamports),
+    entryAmountRhive: stake,
+    potRhive: pot,
+    commissionRhive: commission,
+    winnerRhive: pot - commission,
     seed: participant ? row.seed : null,
     creatorKey: row.creator_key,
     opponentKey: row.opponent_key,
@@ -107,10 +113,10 @@ export async function expireStaleDuels() {
       where status = 'open' and expires_at is not null and expires_at < now()`,
   );
   for (const duel of stale) {
-    const stake = Number(duel.stake_lamports);
+    const stake = rankedEntry(duel);
     if (stake > 0 && duel.creator_sig && duel.creator_wallet && treasuryAddress()) {
       try {
-        const sig = await sendFromTreasury(duel.creator_wallet, stake);
+        const sig = await sendRhiveFromTreasury(duel.creator_wallet, stake);
         await sql(
           `update duels set status = 'expired', refund_sig = $2, updated_at = now()
             where id = $1 and status = 'open'`,
@@ -134,10 +140,10 @@ export async function expireStaleDuels() {
 
   const pending = await sql<DuelRow>(`select * from duels where status = 'refund_pending'`);
   for (const duel of pending) {
-    const stake = Number(duel.stake_lamports);
+    const stake = rankedEntry(duel);
     if (stake > 0 && duel.creator_wallet && treasuryAddress()) {
       try {
-        const sig = await sendFromTreasury(duel.creator_wallet, stake);
+        const sig = await sendRhiveFromTreasury(duel.creator_wallet, stake);
         await sql(
           `update duels set status = 'expired', refund_sig = $2, updated_at = now() where id = $1 and status = 'refund_pending'`,
           [duel.id, sig],
@@ -170,15 +176,15 @@ export async function listMine(viewer: string) {
   );
 }
 
-export async function createDuel(user: SessionUser, stakeLamports: number) {
+export async function createDuel(user: SessionUser, entryAmountRhive: number) {
   const id = randomBytes(8).toString("hex");
   const seed = randomBytes(16).toString("hex");
-  const paid = stakeLamports > 0;
+  const paid = entryAmountRhive > 0;
   const expires = new Date(Date.now() + OPEN_DUEL_MS);
   await sql(
-    `insert into duels (id, status, stake_lamports, seed, creator_key, creator_wallet, expires_at)
-     values ($1, $2, $3, $4, $5, $6, $7)`,
-    [id, paid ? "awaiting_payment" : "open", stakeLamports, seed, user.userKey, user.paymentWallet ?? user.wallet, expires],
+    `insert into duels (id, status, stake_lamports, entry_amount_rhive, seed, creator_key, creator_wallet, expires_at)
+     values ($1, $2, 0, $3, $4, $5, $6, $7)`,
+    [id, paid ? "awaiting_payment" : "open", entryAmountRhive, seed, user.userKey, user.paymentWallet ?? user.wallet, expires],
   );
   return getDuel(id);
 }
@@ -196,7 +202,7 @@ export async function joinDuel(id: string, user: SessionUser, signature: string 
   const duel = await getDuel(id);
   if (!duel || duel.status !== "open") return { error: "That duel is no longer open." };
   if (duel.creator_key === user.userKey) return { error: "You cannot join your own duel." };
-  const stake = Number(duel.stake_lamports);
+  const stake = rankedEntry(duel);
   if (stake > 0 && !signature) return { error: "This duel needs an entry payment." };
   const updated = await sql<DuelRow>(
     `update duels
@@ -298,24 +304,24 @@ export async function submitScore(id: string, user: SessionUser, ms: number) {
 
 export async function settle(id: string) {
   const duel = await getDuel(id);
-  if (!duel || duel.status !== "settling") return;
-  const stake = Number(duel.stake_lamports);
+  if (!duel || (duel.status !== "settling" && duel.status !== "payout_pending")) return;
+  const stake = rankedEntry(duel);
   if (stake <= 0) {
     await sql(`update duels set status = 'done', updated_at = now() where id = $1`, [id]);
     return;
   }
   const pot = stake * 2;
-  const commission = Math.floor((pot * COMMISSION_BPS) / 10_000);
+  const commission = Math.round(pot * COMMISSION_BPS) / 10_000;
   try {
     if (!duel.winner_key) {
-      if (duel.creator_wallet) await sendFromTreasury(duel.creator_wallet, stake);
-      if (duel.opponent_wallet) await sendFromTreasury(duel.opponent_wallet, stake);
+      if (duel.creator_wallet) await sendRhiveFromTreasury(duel.creator_wallet, stake);
+      if (duel.opponent_wallet) await sendRhiveFromTreasury(duel.opponent_wallet, stake);
       await sql(`update duels set status = 'done', updated_at = now() where id = $1`, [id]);
       return;
     }
     const winnerWallet = duel.winner_key === duel.creator_key ? duel.creator_wallet : duel.opponent_wallet;
     if (!winnerWallet) throw new Error("Winner wallet missing");
-    const sig = await sendFromTreasury(winnerWallet, pot - commission);
+    const sig = await sendRhiveFromTreasury(winnerWallet, pot - commission);
     await sql(`update duels set status = 'done', payout_sig = $2, updated_at = now() where id = $1`, [id, sig]);
   } catch {
     await sql(`update duels set status = 'payout_pending', updated_at = now() where id = $1`, [id]);
@@ -326,10 +332,10 @@ export async function cancelOpen(id: string, user: SessionUser) {
   const duel = await getDuel(id);
   if (!duel || duel.creator_key !== user.userKey) return { error: "Only the creator can cancel." };
   if (duel.status !== "open" && duel.status !== "awaiting_payment") return { error: "This duel can no longer be cancelled." };
-  const stake = Number(duel.stake_lamports);
+  const stake = rankedEntry(duel);
   if (stake > 0 && duel.creator_sig && duel.creator_wallet && treasuryAddress()) {
     try {
-      const sig = await sendFromTreasury(duel.creator_wallet, stake);
+      const sig = await sendRhiveFromTreasury(duel.creator_wallet, stake);
       await sql(
         `update duels set status = 'cancelled', refund_sig = $2, updated_at = now() where id = $1`,
         [id, sig],
@@ -354,4 +360,4 @@ export async function createPractice(user: SessionUser) {
   return getDuel(id);
 }
 
-export { STAKE_LAMPORTS };
+export { rankedEntry as rankedEntryAmount };

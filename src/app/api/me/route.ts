@@ -1,6 +1,8 @@
 import { blockedCountryResponse } from "@/lib/http";
 import { readSession } from "@/lib/session";
-import { STAKE_LAMPORTS, TOKEN_DECIMALS, TOKEN_MINT, TOKEN_NAME, TOKEN_SYMBOL } from "@/lib/cherry";
+import { TOKEN_NAME, TOKEN_SYMBOL } from "@/lib/cherry";
+import { rankedEntryDefault, rankedEntryMax, rankedEntryMin, rhiveMint } from "@/lib/rhive";
+import { rhiveDecimals } from "@/lib/solana-server";
 import { treasuryAddress } from "@/lib/solana-server";
 
 export async function GET(request: Request) {
@@ -22,13 +24,17 @@ export async function GET(request: Request) {
       guest: session.guest,
     },
     paidDuelsOpen: Boolean(treasuryAddress()) && !session.guest,
-    stakeLamports: STAKE_LAMPORTS,
     treasury: treasuryAddress(),
+    ranked: {
+      defaultEntry: rankedEntryDefault(),
+      minEntry: rankedEntryMin(),
+      maxEntry: rankedEntryMax(),
+    },
     token: {
       symbol: TOKEN_SYMBOL,
       name: TOKEN_NAME,
-      mint: TOKEN_MINT,
-      decimals: TOKEN_DECIMALS,
+      mint: rhiveMint(),
+      decimals: await rhiveDecimals(),
     },
   });
 }

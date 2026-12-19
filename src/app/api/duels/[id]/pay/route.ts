@@ -1,9 +1,9 @@
-import { STAKE_LAMPORTS } from "@/lib/cherry";
-import { sql } from "@/lib/db";
-import { duelCard, getDuel, markCreatorPaid } from "@/lib/duels";
+import { duelCard, getDuel, markCreatorPaid, rankedEntry } from "@/lib/duels";
 import { assertSameOriginWrite, blockedCountryResponse } from "@/lib/http";
+import { rhiveToBaseUnits } from "@/lib/rhive";
 import { readSession } from "@/lib/session";
-import { verifyEntryPayment } from "@/lib/solana-server";
+import { rhiveDecimals, verifyEntryPayment } from "@/lib/solana-server";
+import { recordSpend, signatureUsed } from "@/lib/spends";
 
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   const cross = assertSameOriginWrite(request);
@@ -22,19 +22,25 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   }
   const payer = session.paymentWallet ?? session.wallet;
   if (!payer) return Response.json({ error: "No paying wallet on this session." }, { status: 409 });
+  if (await signatureUsed(body.signature)) {
+    return Response.json({ error: "This payment was already used." }, { status: 409 });
+  }
 
+  const amount = rankedEntry(duel);
   const problem = await verifyEntryPayment({
     signature: body.signature,
     payer,
-    lamports: Number(duel.stake_lamports) || STAKE_LAMPORTS,
+    amountRhive: amount,
   });
   if (problem) return Response.json({ error: problem }, { status: 409 });
 
-  await sql(
-    `insert into spends (id, user_key, wallet, lamports, signature) values ($1, $2, $3, $4, $5)`,
-    [body.signature, session.userKey, payer, Number(duel.stake_lamports), body.signature],
-  );
   await markCreatorPaid(id, body.signature);
+  await recordSpend({
+    signature: body.signature,
+    userKey: session.userKey,
+    wallet: payer,
+    baseUnits: rhiveToBaseUnits(amount, await rhiveDecimals()),
+  });
   const fresh = await getDuel(id);
   return Response.json({ duel: fresh ? await duelCard(fresh, session.userKey) : null });
 }

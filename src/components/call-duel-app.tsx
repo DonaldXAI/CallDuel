@@ -3,9 +3,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   PublicKey,
-  SystemProgram,
   Transaction,
 } from "@solana/web3.js";
+import {
+  createTransferCheckedInstruction,
+  getAssociatedTokenAddressSync,
+} from "@solana/spl-token";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import {
   applyCherryContextToDocument,
@@ -18,7 +21,8 @@ import {
   useCherryShare,
 } from "@cherrydotfun/miniapp-sdk/react";
 import { withAppReference, withTransactionLabel } from "@cherrydotfun/miniapp-sdk/solana";
-import { APP_ID, PRIVACY_URL, STAKE_LAMPORTS, TERMS_URL, TOKEN_DECIMALS, TOKEN_MINT, TOKEN_SYMBOL } from "@/lib/cherry";
+import { APP_ID, PRIVACY_URL, TERMS_URL, TOKEN_DECIMALS, TOKEN_SYMBOL } from "@/lib/cherry";
+import { formatRhive, parseEntryAmount, publicRhiveMint, RHIVE_PRESETS, rhiveToBaseUnits } from "@/lib/rhive";
 import { api, restoreSessionToken, setSessionToken } from "@/lib/api-client";
 import { copyFor } from "@/lib/i18n";
 import { targetsForSeed, type Tap } from "@/lib/game";
@@ -50,6 +54,10 @@ type DuelView = {
   status: string;
   kind: "practice" | "free" | "ranked";
   stakeLamports: number;
+  entryAmountRhive: number;
+  potRhive: number;
+  commissionRhive: number;
+  winnerRhive: number;
   seed: string | null;
   creatorKey: string;
   opponentKey: string | null;
@@ -130,7 +138,7 @@ function winStreak(mine: DuelView[], userKey: string) {
   return streak;
 }
 
-const sol = (lamports: number) => `${(lamports / 1_000_000_000).toFixed(2)} SOL`;
+const rhive = (amount: number) => formatRhive(amount);
 
 export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
   const { isEmbedded: inCherry } = useCherryEnvironment();
@@ -158,7 +166,12 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
   const [notice, setNotice] = useState<string | null>(null);
   const [ageOk, setAgeOk] = useState(false);
   const [mode, setMode] = useState<DuelMode>("free");
-  const [pay, setPay] = useState<null | { duelId: string; kind: "create" | "join"; treasury: string }>(null);
+  const [pay, setPay] = useState<null | { duelId: string; kind: "create" | "join"; treasury: string; amountRhive: number; mint: string; decimals: number; baseUnits: string }>(null);
+  const [entryAmount, setEntryAmount] = useState("1000");
+  const [rankedMin, setRankedMin] = useState(500);
+  const [rankedMax, setRankedMax] = useState(5000);
+  const [tokenMint, setTokenMint] = useState(publicRhiveMint());
+  const [tokenDecimals, setTokenDecimals] = useState(TOKEN_DECIMALS);
   const [paying, setPaying] = useState(false);
   const [nowTick, setNowTick] = useState(0);
   const [didWin, setDidWin] = useState(false);
@@ -182,13 +195,24 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
 
   const refresh = useCallback(async () => {
     const [me, duels, board] = await Promise.all([
-      api<{ user: UserView; paidDuelsOpen: boolean; treasury: string | null }>("/api/me"),
+      api<{
+        user: UserView;
+        paidDuelsOpen: boolean;
+        treasury: string | null;
+        ranked: { defaultEntry: number; minEntry: number; maxEntry: number };
+        token: { mint: string; decimals: number };
+      }>("/api/me"),
       api<{ open: DuelView[]; mine: DuelView[] }>("/api/duels"),
       api<{ leaders: BoardRow[]; friends: BoardRow[] }>("/api/leaderboard"),
     ]);
     setUser(me.user);
     setPaidOpen(me.paidDuelsOpen);
     setTreasury(me.treasury);
+    setRankedMin(me.ranked.minEntry);
+    setRankedMax(me.ranked.maxEntry);
+    setTokenMint(me.token.mint);
+    setTokenDecimals(me.token.decimals);
+    setEntryAmount((current) => (current === "1000" ? String(me.ranked.defaultEntry) : current));
     setOpen(duels.open);
     setMine(duels.mine);
     setLeaders(board.leaders);
@@ -321,12 +345,28 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
       setNotice(copy.age);
       return;
     }
-    const body = await api<{ duel: DuelView; payment: { treasury: string } | null }>("/api/duels", {
+    const amount = paid ? parseEntryAmount(entryAmount) : 0;
+    if (paid && (amount === null || amount < rankedMin || amount > rankedMax)) {
+      setNotice(`Ranked entry must be between ${rhive(rankedMin)} and ${rhive(rankedMax)}.`);
+      return;
+    }
+    const body = await api<{
+      duel: DuelView;
+      payment: { treasury: string; mint?: string; amountRhive: number; baseUnits: string } | null;
+    }>("/api/duels", {
       method: "POST",
-      body: JSON.stringify({ paid, ageConfirmed: ageOk }),
+      body: JSON.stringify({ paid, ageConfirmed: ageOk, entryAmountRhive: paid ? amount : 0 }),
     });
     if (body.payment) {
-      setPay({ duelId: body.duel.id, kind: "create", treasury: body.payment.treasury });
+      setPay({
+        duelId: body.duel.id,
+        kind: "create",
+        treasury: body.payment.treasury,
+        amountRhive: body.payment.amountRhive,
+        mint: body.payment.mint || tokenMint,
+        decimals: tokenDecimals,
+        baseUnits: body.payment.baseUnits,
+      });
       adoptDuel(body.duel);
       return;
     }
@@ -339,7 +379,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
 
   async function join(duel: DuelView) {
     setNotice(null);
-    if (duel.stakeLamports > 0) {
+    if (duel.entryAmountRhive > 0) {
       if (!ageOk) {
         setNotice(copy.age);
         return;
@@ -348,7 +388,15 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
         setNotice(copy.paidClosed);
         return;
       }
-      setPay({ duelId: duel.id, kind: "join", treasury });
+      setPay({
+        duelId: duel.id,
+        kind: "join",
+        treasury,
+        amountRhive: duel.entryAmountRhive,
+        mint: tokenMint,
+        decimals: tokenDecimals,
+        baseUnits: rhiveToBaseUnits(duel.entryAmountRhive, tokenDecimals).toString(),
+      });
       adoptDuel(duel);
       return;
     }
@@ -385,20 +433,37 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
   async function confirmPay() {
     if (!pay) return;
     setPaying(true);
-    setNotice(null);
+    setNotice(`You need ${rhive(pay.amountRhive)} and a small amount of SOL for the network fee.`);
     try {
       const payerAddress = cherry?.paymentWallet || wallet.publicKey?.toBase58() || user?.paymentWallet;
       if (!payerAddress) throw new Error("The Cherry wallet is not ready yet.");
       const latest = await api<{ blockhash: string }>("/api/blockhash");
       const payer = new PublicKey(payerAddress);
-      const label = pay.kind === "join" ? "Join ranked duel: pay 0.02 SOL" : "Enter ranked duel: pay 0.02 SOL";
+      const label = pay.kind === "join"
+        ? `Join ranked duel: pay ${rhive(pay.amountRhive)}`
+        : `Enter ranked duel: pay ${rhive(pay.amountRhive)}`;
+      const mint = new PublicKey(pay.mint);
+      const treasuryOwner = new PublicKey(pay.treasury);
+      const source = getAssociatedTokenAddressSync(mint, payer);
+      const destination = getAssociatedTokenAddressSync(mint, treasuryOwner);
+      const feeMessage = `You need ${rhive(pay.amountRhive)} and a small amount of SOL for the network fee.`;
+      const [sourceInfo, lamports] = await Promise.all([
+        connection.getAccountInfo(source),
+        connection.getBalance(payer),
+      ]);
+      if (!sourceInfo || lamports < 10_000) throw new Error(feeMessage);
+      const tokenBalance = await connection.getTokenAccountBalance(source).catch(() => null);
+      if (!tokenBalance || BigInt(tokenBalance.value.amount) < BigInt(pay.baseUnits)) throw new Error(feeMessage);
       const build = () => {
         const ix = withAppReference(
-          SystemProgram.transfer({
-            fromPubkey: payer,
-            toPubkey: new PublicKey(pay.treasury),
-            lamports: STAKE_LAMPORTS,
-          }),
+          createTransferCheckedInstruction(
+            source,
+            mint,
+            destination,
+            payer,
+            BigInt(pay.baseUnits),
+            pay.decimals,
+          ),
           APP_ID,
         );
         return new Transaction({ feePayer: payer, recentBlockhash: latest.blockhash }).add(ix);
@@ -615,8 +680,8 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
           <div className="border border-white/8 px-3 py-2">
             <p className="text-[10px] tracking-wide text-muted-foreground uppercase">{copy.token}</p>
             <p className="font-display text-sm font-bold text-lime">${TOKEN_SYMBOL}</p>
-            <p className="num mt-1 break-all text-[11px] text-cyan">{TOKEN_MINT}</p>
-            <p className="num mt-1 text-[11px] text-muted-foreground">{TOKEN_DECIMALS} decimals · Solana</p>
+            <p className="num mt-1 break-all text-[11px] text-cyan">{tokenMint}</p>
+            <p className="num mt-1 text-[11px] text-muted-foreground">{tokenDecimals} decimals · Solana</p>
           </div>
           <p className="text-sm text-muted-foreground">{copy.limits}</p>
           <p className="text-sm text-muted-foreground">{copy.reports}</p>
@@ -639,9 +704,36 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
               className={`min-h-11 text-xs font-bold tracking-wide ${mode === "ranked" ? "bg-cyan text-[#041016]" : "text-muted-foreground"}`}
               onClick={() => setMode("ranked")}
             >
-              {copy.rankedMode} · <span className="num">{sol(STAKE_LAMPORTS)}</span>
+              {copy.rankedMode} · <span className="num">{rhive(Number(entryAmount) || 0)}</span>
             </button>
           </div>
+          {mode === "ranked" && (
+            <div className="glass flex flex-col gap-2 p-2">
+              <p className="text-[10px] font-bold tracking-[0.14em] text-muted-foreground uppercase">Entry amount</p>
+              <div className="grid grid-cols-4 gap-1">
+                {RHIVE_PRESETS.filter((preset) => preset >= rankedMin && preset <= rankedMax).map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    className={`num min-h-11 text-xs font-bold ${Number(entryAmount) === preset ? "bg-cyan text-[#041016]" : "text-cyan"}`}
+                    onClick={() => setEntryAmount(String(preset))}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+              <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                Custom
+                <input
+                  inputMode="decimal"
+                  className="num min-h-11 flex-1 border border-white/8 bg-transparent px-2 text-sm text-white"
+                  value={entryAmount}
+                  onChange={(event) => setEntryAmount(event.target.value)}
+                />
+                <span className="text-lime">$RHIVE</span>
+              </label>
+            </div>
+          )}
           <button
             type="button"
             className="cta-lime min-h-12 font-display text-sm font-bold tracking-[0.16em]"
@@ -668,8 +760,10 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
               {copy.practice}
             </button>
           </div>
-          <p className="text-[11px] leading-4 text-muted-foreground">{mode === "ranked" ? (paidOpen ? copy.feeNote : copy.paidClosed) : copy.tagline}</p>
-          {(mode === "ranked" || open.some((duel) => duel.stakeLamports > 0)) && (
+          <p className="text-[11px] leading-4 text-muted-foreground">
+            {mode === "ranked" ? `${copy.feeNote} ${paidOpen ? "" : copy.paidClosed}`.trim() : copy.tagline}
+          </p>
+          {(mode === "ranked" || open.some((duel) => duel.entryAmountRhive > 0)) && (
             <label className="flex min-h-11 items-center gap-2 text-sm">
               <input type="checkbox" className="size-5 accent-lime" checked={ageOk} onChange={(e) => setAgeOk(e.target.checked)} />
               {copy.age}
@@ -752,10 +846,11 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
             <h2 className="font-display text-lg font-bold">{copy.confirmTitle}</h2>
             <p className="mt-2 text-sm text-muted-foreground">{copy.confirmBody}</p>
             <ul className="num mt-3 space-y-1 text-sm">
-              <li>You pay {sol(STAKE_LAMPORTS)}</li>
-              <li>Winner receives {sol(STAKE_LAMPORTS * 2 - Math.floor(STAKE_LAMPORTS * 2 * 0.1))}</li>
-              <li>Commission kept by CallDuel: {sol(Math.floor(STAKE_LAMPORTS * 2 * 0.1))}</li>
+              <li>You pay {rhive(pay.amountRhive)}</li>
+              <li>Winner receives {rhive(pay.amountRhive * 2 - Math.round(pay.amountRhive * 2 * 0.1 * 1_000_000) / 1_000_000)}</li>
+              <li>Commission kept by CallDuel: {rhive(Math.round(pay.amountRhive * 2 * 0.1 * 1_000_000) / 1_000_000)}</li>
             </ul>
+            <p className="mt-2 text-xs text-muted-foreground">You need {rhive(pay.amountRhive)} and a small amount of SOL for the network fee.</p>
             <div className="mt-4 grid gap-2">
               <button type="button" className="cta-lime min-h-11 text-sm font-bold" disabled={paying} onClick={() => void confirmPay()}>
                 {copy.sign}
@@ -842,7 +937,7 @@ function MatchCard({
         <span className="min-w-0 flex-1">
           <span className="block truncate text-xs font-semibold">{challenger?.displayName ?? "Challenger"}</span>
           <span className="num block text-[10px] text-muted-foreground">
-            {duel.kind === "ranked" ? sol(duel.stakeLamports) : duel.kind === "practice" ? copy.practice : copy.freeMode} · {duel.durationLabel}
+            {duel.kind === "ranked" ? rhive(duel.entryAmountRhive) : duel.kind === "practice" ? copy.practice : copy.freeMode} · {duel.durationLabel}
           </span>
         </span>
         <span className="font-display text-[10px] font-bold tracking-widest">
@@ -940,6 +1035,9 @@ function DuelPanel({
   return (
     <section className="rise flex flex-col gap-3">
       <Scoreboard duel={duel} copy={copy} youLead={youLead} />
+      {duel.kind === "ranked" && (
+        <p className="num text-center text-sm font-bold text-lime">{formatRhive(duel.entryAmountRhive)} entry</p>
+      )}
       {duel.status === "open" && (
         <p className={`num text-center text-3xl font-bold ${urgent ? "shake text-loss" : "text-cyan"}`}>
           {countdown(duel.expiresAt) ?? copy.waiting}

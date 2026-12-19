@@ -4,7 +4,6 @@ export const TERMS_URL = `https://portal.cherry.fun/legal/${PROJECT_ID}/${APP_ID
 export const PRIVACY_URL = `https://portal.cherry.fun/legal/${PROJECT_ID}/${APP_ID}/privacy`;
 export const BLOCKED_COUNTRIES = new Set(["CU", "IR", "KP", "SD"]);
 export const COMMISSION_BPS = 1000;
-export const STAKE_LAMPORTS = 20_000_000;
 export const TOKEN_SYMBOL = "RHIVE";
 export const TOKEN_NAME = "RaidHive";
 export const TOKEN_MINT = "63F3fcfyxN29bunho5QgB1vWpkwCCRQs2ToFYhwbjupx";

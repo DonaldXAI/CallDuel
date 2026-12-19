@@ -84,7 +84,7 @@ const en: Copy = {
   blockedTitle: "CallDuel is not available here",
   blockedBody: "This app is not offered in Cuba, Iran, North Korea, or Sudan.",
   paidClosed: "Ranked duels open once the operator wallet is configured. Free duels and practice are ready now.",
-  feeNote: "Each player pays 0.02 SOL. The winner receives the pot minus a 10% commission, shown here before you sign. A tie refunds both entries.",
+  feeNote: "Each player pays the $RHIVE entry shown for that duel. The winner receives the pot minus a 10% commission, shown here before you sign. A tie refunds both entries. SOL is only used for the network fee.",
   confirmTitle: "Review this payment",
   confirmBody: "You are paying the entry for this ranked duel. Cherry will show the same amount on the wallet sheet.",
   age: "I am 18 or older",
