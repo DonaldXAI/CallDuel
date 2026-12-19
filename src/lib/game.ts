@@ -1,0 +1,67 @@
+import { MISS_PENALTY_MS, TARGET_COUNT } from "@/lib/cherry";
+
+export type Target = { x: number; y: number };
+
+function hashSeed(seed: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i += 1) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function mulberry32(seed: number) {
+  let t = seed;
+  return () => {
+    t += 0x6d2b79f5;
+    let r = Math.imul(t ^ (t >>> 15), 1 | t);
+    r ^= r + Math.imul(r ^ (r >>> 7), 61 | r);
+    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export function targetsForSeed(seed: string, count = TARGET_COUNT): Target[] {
+  const rand = mulberry32(hashSeed(seed));
+  return Array.from({ length: count }, () => ({
+    x: 10 + rand() * 80,
+    y: 12 + rand() * 76,
+  }));
+}
+
+export type Tap = { index: number; x: number; y: number; t: number };
+
+export function scoreRun(seed: string, taps: Tap[], elapsedMs: number): { ok: true; ms: number } | { ok: false; error: string } {
+  if (!Array.isArray(taps) || taps.length < TARGET_COUNT) {
+    return { ok: false, error: "The run is incomplete." };
+  }
+  if (!Number.isFinite(elapsedMs) || elapsedMs < TARGET_COUNT * 120 || elapsedMs > 120_000) {
+    return { ok: false, error: "The run time is not plausible." };
+  }
+  const targets = targetsForSeed(seed);
+  let misses = 0;
+  let hits = 0;
+  let lastT = 0;
+  for (const tap of taps) {
+    if (!tap || typeof tap.index !== "number" || tap.t < lastT) {
+      return { ok: false, error: "The tap log is out of order." };
+    }
+    lastT = tap.t;
+    if (tap.index !== hits) {
+      misses += 1;
+      continue;
+    }
+    const target = targets[hits];
+    const dx = tap.x - target.x;
+    const dy = tap.y - target.y;
+    if (Math.hypot(dx, dy) > 9) {
+      misses += 1;
+      continue;
+    }
+    hits += 1;
+    if (hits === TARGET_COUNT) break;
+  }
+  if (hits < TARGET_COUNT) return { ok: false, error: "Not every target was hit." };
+  const ms = Math.round(elapsedMs + misses * MISS_PENALTY_MS);
+  return { ok: true, ms };
+}

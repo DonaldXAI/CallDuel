@@ -1,0 +1,45 @@
+# CallDuel
+
+CallDuel is a skill duel. Both players clear the same ten targets, and the faster clean run wins. Practice and free duels need no payment. A ranked duel asks each player to pay 0.02 SOL; the winner receives the pot minus a 10% commission, and a tie refunds both entries. Ranked play stays off until `DUEL_TREASURY_SECRET` is set.
+
+The app is built to open inside Cherry. Cherry signs the player in and connects their wallet. CallDuel never asks for a recovery phrase, private key, wallet password, or one-time code, and it does not show a wallet-connect button.
+
+## Run locally
+
+```bash
+npm install
+env -u DATABASE_URL npm run dev -- -H 127.0.0.1 -p 43147
+```
+
+Open `http://127.0.0.1:43147`. Without `DATABASE_URL`, local data lives in `.pglite/`.
+
+```bash
+npm run build
+env -u DATABASE_URL npm start -- -H 127.0.0.1 -p 43147
+```
+
+## Cherry
+
+- App id: `1b2fad62-8c01-47f8-866f-e27846a0a9b0`
+- Domain proof: `/.well-known/cherry-app.json`
+- HTML responses send `Content-Security-Policy: frame-ancestors 'self' https://chat.cherry.fun https://cherry.fun https://*.cherry.fun` and no `X-Frame-Options`.
+- Inside Cherry, the launch token is exchanged once at `POST /api/auth/cherry`. The backend verifies it with `verifyLaunchToken` and keys the account by `cherry_id ?? sub`.
+- The session token stays in memory and is sent as `Authorization: Bearer …`.
+- Every user payment is labeled, stays under the unverified $50 limits, and carries the app reference key.
+
+Optional environment:
+
+| Name | Purpose |
+| --- | --- |
+| `DATABASE_URL` | Postgres. Required on the published host. |
+| `SESSION_SECRET` | Optional. When unset, the app generates a session secret and stores it in the database. |
+| `SOLANA_RPC_URL` | RPC for payment checks and payouts. Defaults to mainnet. |
+| `NEXT_PUBLIC_SOLANA_RPC_URL` | RPC the wallet adapter reads. |
+| `DUEL_TREASURY_SECRET` | Base64 or JSON byte array of the operator keypair that receives entries and pays winners. |
+
+After the app is deployed, add its URL in the Cherry Developer Portal, run the listing checks, and publish.
+
+Terms and privacy are hosted by Cherry and linked in the app:
+
+- https://portal.cherry.fun/legal/app_24c07e77259a/1b2fad62-8c01-47f8-866f-e27846a0a9b0/terms
+- https://portal.cherry.fun/legal/app_24c07e77259a/1b2fad62-8c01-47f8-866f-e27846a0a9b0/privacy

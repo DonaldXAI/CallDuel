@@ -1,0 +1,77 @@
+import { sql } from "@/lib/db";
+import { blockedCountryResponse } from "@/lib/http";
+import { readSession } from "@/lib/session";
+
+export async function GET(request: Request) {
+  const blocked = await blockedCountryResponse(request);
+  if (blocked) return blocked;
+  const session = await readSession(request);
+  if (!session) return Response.json({ error: "Sign in required" }, { status: 401 });
+
+  const leaders = await sql<{
+    user_key: string;
+    display_name: string;
+    handle: string | null;
+    avatar_url: string | null;
+    wins: number;
+    best_ms: number | null;
+  }>(
+    `select user_key, display_name, handle, avatar_url, wins, best_ms
+       from users
+      where user_key not like 'guest:%' and (wins > 0 or best_ms is not null)
+      order by wins desc, best_ms asc nulls last
+      limit 20`,
+  );
+
+  let friends: typeof leaders = [];
+  if (session.launchToken && !session.guest) {
+    try {
+      const cherryId = session.userKey;
+      const response = await fetch(
+        `https://chat.cherry.fun/api/miniapp/users/${encodeURIComponent(cherryId)}/following?limit=50`,
+        {
+          headers: { authorization: `Bearer ${session.launchToken}` },
+          signal: AbortSignal.timeout(4000),
+        },
+      );
+      if (response.ok) {
+        const page = (await response.json()) as { items?: Array<{ cherryId: string }> };
+        const ids = (page.items ?? []).map((item) => item.cherryId).filter(Boolean);
+        if (ids.length > 0) {
+          friends = await sql(
+            `select user_key, display_name, handle, avatar_url, wins, best_ms
+               from users
+              where user_key = any($1::text[])
+              order by wins desc, best_ms asc nulls last`,
+            [ids],
+          );
+        }
+      }
+    } catch {
+      friends = [];
+    }
+  }
+
+  return Response.json({
+    leaders: leaders.map(publicRow),
+    friends: friends.map(publicRow),
+  });
+}
+
+function publicRow(row: {
+  user_key: string;
+  display_name: string;
+  handle: string | null;
+  avatar_url: string | null;
+  wins: number;
+  best_ms: number | null;
+}) {
+  return {
+    userKey: row.user_key,
+    displayName: row.display_name,
+    handle: row.handle,
+    avatarUrl: row.avatar_url,
+    wins: Number(row.wins),
+    bestMs: row.best_ms === null ? null : Number(row.best_ms),
+  };
+}
