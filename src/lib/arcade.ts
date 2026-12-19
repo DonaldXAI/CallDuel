@@ -196,7 +196,7 @@ function viewFromState(duel: DuelRow, userKey: string, raw: string): PlayView {
 function memoryView(seed: string, state: MemoryState, done = false, score: number | null = null): PlayView {
   return {
     gameType: "memory_grid",
-    seed,
+    seed: "",
     round: state.round,
     delayMs: Math.max(0, state.showUntil - Date.now()),
     targetMs: 0,
@@ -205,7 +205,7 @@ function memoryView(seed: string, state: MemoryState, done = false, score: numbe
     scores: [],
     done,
     score,
-    pattern: memoryPattern(seed, Math.min(state.round, MEMORY_ROUNDS - 1)),
+    pattern: Date.now() < state.showUntil && !done ? memoryPattern(seed, Math.min(state.round, MEMORY_ROUNDS - 1)) : [],
     found: state.found,
     misses: state.misses,
     penaltyMs: state.penaltyMs,
@@ -216,7 +216,7 @@ function stroopView(seed: string, state: StroopState, done = false, score: numbe
   const round = stroopRound(seed, Math.min(state.round, STROOP_ROUNDS - 1));
   return {
     gameType: "stroop",
-    seed,
+    seed: "",
     round: state.round,
     delayMs: 0,
     targetMs: 0,
@@ -235,7 +235,7 @@ function mathView(seed: string, state: MathState, done = false, score: number | 
   const question = mathQuestion(seed, Math.min(state.round, MATH_ROUNDS - 1));
   return {
     gameType: "math_blitz",
-    seed,
+    seed: "",
     round: state.round,
     delayMs: 0,
     targetMs: 0,
