@@ -27,6 +27,7 @@ import { formatRhive, parseEntryAmount, publicRhiveMint, RHIVE_PRESETS, rhiveToB
 import { api, restoreSessionToken, setSessionToken } from "@/lib/api-client";
 import { copyFor } from "@/lib/i18n";
 import { walletErrorMessage } from "@/lib/wallet-errors";
+import { rankedFundingMessage } from "@/lib/funding";
 import WinOverlay from "@/components/WinOverlay";
 
 type UserView = {
@@ -175,6 +176,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
   const [tokenMint, setTokenMint] = useState(publicRhiveMint());
   const [tokenDecimals, setTokenDecimals] = useState(TOKEN_DECIMALS);
   const [paying, setPaying] = useState(false);
+  const [payNotice, setPayNotice] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(0);
   const [didWin, setDidWin] = useState(false);
   const [seenWinId, setSeenWinId] = useState<string | null>(null);
@@ -361,6 +363,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
       body: JSON.stringify({ paid, ageConfirmed: ageOk, entryAmountRhive: paid ? amount : 0 }),
     });
     if (body.payment) {
+      setPayNotice(null);
       setPay({
         duelId: body.duel.id,
         kind: "create",
@@ -399,6 +402,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
       method: "POST",
       body: JSON.stringify({ ageConfirmed: true, entryAmountRhive: amount }),
     });
+    setPayNotice(null);
     setPay({
       duelId: body.duel.id,
       kind: "join",
@@ -450,7 +454,8 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
   async function confirmPay() {
     if (!pay) return;
     setPaying(true);
-    setNotice(`You need ${rhive(pay.amountRhive)} and a small amount of SOL for the network fee.`);
+    setPayNotice(null);
+    setNotice("Checking your SOL and $RHIVE balances.");
     try {
       const payerAddress = cherry?.paymentWallet || wallet.publicKey?.toBase58() || user?.paymentWallet;
       if (!payerAddress) throw new Error("The Cherry wallet is not ready yet.");
@@ -463,10 +468,17 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
       const treasuryOwner = new PublicKey(pay.treasury);
       const source = getAssociatedTokenAddressSync(mint, payer);
       const destination = getAssociatedTokenAddressSync(mint, treasuryOwner);
-      const feeMessage = `You need ${rhive(pay.amountRhive)} and a small amount of SOL for the network fee.`;
       const balance = await api<{ lamports: number; tokenAmount: string }>("/api/wallet-balance");
-      if (balance.lamports < 10_000 || BigInt(balance.tokenAmount) < BigInt(pay.baseUnits)) {
-        throw new Error(feeMessage);
+      const funding = rankedFundingMessage({
+        lamports: balance.lamports,
+        tokenAmount: balance.tokenAmount,
+        baseUnits: pay.baseUnits,
+        entryLabel: rhive(pay.amountRhive),
+      });
+      if (funding) {
+        setPayNotice(funding);
+        setNotice(funding);
+        return;
       }
       const build = () => {
         const ix = withAppReference(
@@ -495,6 +507,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
       } catch (error) {
         const message = walletErrorMessage(error);
         if (message.includes("wallet changed")) {
+          setPayNotice(message);
           setNotice(message);
           return;
         }
@@ -512,7 +525,9 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
       setScreen("duel");
       await refresh();
     } catch (error) {
-      setNotice(walletErrorMessage(error));
+      const message = walletErrorMessage(error);
+      setPayNotice(message);
+      setNotice(message);
     } finally {
       setPaying(false);
     }
@@ -865,11 +880,12 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
               <li>Commission kept by CallDuel: {rhive(Math.round(pay.amountRhive * 2 * 0.1 * 1_000_000) / 1_000_000)}</li>
             </ul>
             <p className="mt-2 text-xs text-muted-foreground">You need {rhive(pay.amountRhive)} and a small amount of SOL for the network fee.</p>
+            {payNotice && <p role="status" className="mt-2 text-sm">{payNotice}</p>}
             <div className="mt-4 grid gap-2">
               <button type="button" className="cta-lime min-h-11 text-sm font-bold" disabled={paying} onClick={() => void confirmPay()}>
                 {copy.sign}
               </button>
-              <button type="button" className="glass min-h-11 text-sm" disabled={paying} onClick={() => setPay(null)}>
+              <button type="button" className="glass min-h-11 text-sm" disabled={paying} onClick={() => { setPay(null); setPayNotice(null); }}>
                 {copy.back}
               </button>
             </div>
