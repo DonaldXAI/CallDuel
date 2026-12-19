@@ -18,6 +18,10 @@ export function countryFromRequest(request: Request): string | null {
 }
 
 export function requestAddress(request: Request): string {
+  if (process.env.VERCEL) {
+    const platform = request.headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim();
+    return platform || "unknown";
+  }
   const real = request.headers.get("x-real-ip")?.trim();
   if (real) return real;
   const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
@@ -27,8 +31,8 @@ export function requestAddress(request: Request): string {
 export async function lookupCountry(request: Request): Promise<string | null> {
   const header = countryFromRequest(request);
   if (header) return header;
-  const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
-  const ip = forwarded || request.headers.get("x-real-ip") || "";
+  const ip = requestAddress(request);
+  if (ip === "unknown") return null;
   if (!ip || ip === "127.0.0.1" || ip === "::1" || ip.startsWith("10.") || ip.startsWith("192.168.")) {
     return null;
   }

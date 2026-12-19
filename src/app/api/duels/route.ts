@@ -60,6 +60,16 @@ export async function POST(request: Request) {
     if (Number(played[0]?.count ?? 0) >= 8) {
       return Response.json({ error: "This account already played eight ranked duels today." }, { status: 429 });
     }
+    const busy = await sql<{ count: string }>(
+      `select count(*)::text as count from duels
+        where entry_amount_rhive > 0
+          and status in ('awaiting_payment', 'open', 'live', 'settling', 'paying', 'payout_pending', 'refund_pending')
+          and (creator_key = $1 or opponent_key = $1 or reserved_by = $1)`,
+      [session.userKey],
+    );
+    if (Number(busy[0]?.count ?? 0) > 0) {
+      return Response.json({ error: "Finish or cancel your current ranked duel before starting another." }, { status: 409 });
+    }
     if (session.guest || !session.paymentWallet) {
       return Response.json({ error: "Paid duels open inside Cherry, with your wallet already connected." }, { status: 403 });
     }

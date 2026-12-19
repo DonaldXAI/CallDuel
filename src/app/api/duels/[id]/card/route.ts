@@ -11,6 +11,9 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   await expireStaleDuels();
   let duel = await getDuel(id);
   if (!duel) return Response.json({ error: "Duel not found" }, { status: 404 });
+  if (duel.status === "practice" && duel.creator_key !== session.userKey) {
+    return Response.json({ error: "Duel not found" }, { status: 404 });
+  }
   if (duel.status === "live" && duel.creator_ms !== null && duel.opponent_ms !== null) {
     await finishIfReady(id);
     duel = await getDuel(id);

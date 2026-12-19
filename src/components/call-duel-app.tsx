@@ -1237,6 +1237,7 @@ function PlayRun({
     try {
       const body = await api<{
         ignored?: boolean;
+        hit?: boolean;
         hits: number;
         waitMs?: number;
         target: { x: number; y: number } | null;
@@ -1247,6 +1248,7 @@ function PlayRun({
         body: JSON.stringify({ x, y }),
       });
       if (body.ignored) return;
+      if (body.hit === false) return;
       setIndex(body.hits);
       if (body.done && body.duel) {
         setTarget(null);

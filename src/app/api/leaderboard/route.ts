@@ -16,9 +16,17 @@ export async function GET(request: Request) {
     wins: number;
     best_ms: number | null;
   }>(
-    `select user_key, display_name, handle, avatar_url, wins, best_ms
-       from users
-      where user_key not like 'guest:%' and (wins > 0 or best_ms is not null)
+    `select u.user_key, u.display_name, u.handle, u.avatar_url,
+            count(d.id)::int as wins,
+            min(case when d.creator_key = u.user_key then d.creator_ms else d.opponent_ms end) as best_ms
+       from users u
+       join duels d on d.winner_key = u.user_key
+        and d.status = 'done'
+        and d.entry_amount_rhive > 0
+        and d.creator_ms is not null
+        and d.opponent_ms is not null
+      where u.user_key not like 'guest:%'
+      group by u.user_key, u.display_name, u.handle, u.avatar_url
       order by wins desc, best_ms asc nulls last
       limit 20`,
   );
@@ -39,9 +47,17 @@ export async function GET(request: Request) {
         const ids = (page.items ?? []).map((item) => item.cherryId).filter(Boolean);
         if (ids.length > 0) {
           friends = await sql(
-            `select user_key, display_name, handle, avatar_url, wins, best_ms
-               from users
-              where user_key = any($1::text[])
+            `select u.user_key, u.display_name, u.handle, u.avatar_url,
+                    count(d.id)::int as wins,
+                    min(case when d.creator_key = u.user_key then d.creator_ms else d.opponent_ms end) as best_ms
+               from users u
+               left join duels d on d.winner_key = u.user_key
+                and d.status = 'done'
+                and d.entry_amount_rhive > 0
+                and d.creator_ms is not null
+                and d.opponent_ms is not null
+              where u.user_key = any($1::text[])
+              group by u.user_key, u.display_name, u.handle, u.avatar_url
               order by wins desc, best_ms asc nulls last`,
             [ids],
           );

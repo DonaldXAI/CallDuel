@@ -1,32 +1,22 @@
+import { createHmac } from "node:crypto";
 import { MISS_PENALTY_MS, TARGET_COUNT } from "@/lib/cherry";
 
 export type Target = { x: number; y: number };
 
-function hashSeed(seed: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < seed.length; i += 1) {
-    h ^= seed.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
-}
-
-function mulberry32(seed: number) {
-  let t = seed;
-  return () => {
-    t += 0x6d2b79f5;
-    let r = Math.imul(t ^ (t >>> 15), 1 | t);
-    r ^= r + Math.imul(r ^ (r >>> 7), 61 | r);
-    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
 export function targetsForSeed(seed: string, count = TARGET_COUNT): Target[] {
-  const rand = mulberry32(hashSeed(seed));
-  return Array.from({ length: count }, () => ({
-    x: 10 + rand() * 80,
-    y: 12 + rand() * 76,
-  }));
+  return Array.from({ length: count }, (_, index) => {
+    const digest = createHmac("sha256", seed).update(`target:${index}`).digest();
+    const xUnit = digest.readUInt32BE(0) / 0x1_0000_0000;
+    const yUnit = digest.readUInt32BE(4) / 0x1_0000_0000;
+    return {
+      x: 10 + xUnit * 80,
+      y: 12 + yUnit * 76,
+    };
+  });
+}
+
+export function playerSeed(seed: string, userKey: string): string {
+  return `${seed}:${userKey}`;
 }
 
 export type Tap = { index: number; x: number; y: number; t: number };
@@ -34,6 +24,8 @@ export type Tap = { index: number; x: number; y: number; t: number };
 export const MIN_HIT_GAP_MS = 140;
 export const MAX_RUN_TAPS = 60;
 export const POST_FETCH_MIN_MS = 200;
+export const TARGET_FLOOR_MS = 420;
+export const MIN_RUN_MS = TARGET_COUNT * (TARGET_FLOOR_MS + POST_FETCH_MIN_MS);
 
 export function reactionsLookAutomated(reactions: number[]): boolean {
   if (reactions.length < TARGET_COUNT) return true;
@@ -52,12 +44,9 @@ export function targetHit(seed: string, hits: number, x: number, y: number): boo
 }
 
 export function reactionFloorMs(seed: string, hits: number): number {
-  const targets = targetsForSeed(seed);
-  const next = targets[hits];
-  if (!next) return 180;
-  const prev = hits === 0 ? { x: 50, y: 50 } : targets[hits - 1];
-  const distance = Math.hypot(next.x - prev.x, next.y - prev.y);
-  return Math.round(280 + distance * 2.8);
+  void seed;
+  void hits;
+  return TARGET_FLOOR_MS;
 }
 
 export function scoreRun(seed: string, taps: Tap[], serverElapsedMs: number): { ok: true; ms: number } | { ok: false; error: string } {
