@@ -46,11 +46,11 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     if (owner && (owner.userKey !== session.userKey || owner.wallet !== payer)) {
       return Response.json({ error: "This payment was already used." }, { status: 409 });
     }
+    if (!owner && (await signatureUsed(body.signature))) {
+      return Response.json({ error: "This payment was already used." }, { status: 409 });
+    }
+    const decimals = await rhiveDecimals();
     if (!owner) {
-      if (await signatureUsed(body.signature)) {
-        return Response.json({ error: "This payment was already used." }, { status: 409 });
-      }
-      const decimals = await rhiveDecimals();
       const spent = await sql<{ total: string }>(
         `select coalesce(sum(rhive_base_units), 0)::text as total from spends
           where wallet = $1 and created_at >= date_trunc('day', now() at time zone 'utc')`,
@@ -61,8 +61,16 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       if (dailyError) {
         return Response.json({ error: "This wallet is at today's entry cap. Try again tomorrow." }, { status: 409 });
       }
-      const problem = await verifyEntryPayment({ signature: body.signature, payer, amountRhive: stake });
-      if (problem) return Response.json({ error: problem }, { status: 409 });
+    }
+    const problem = await verifyEntryPayment({
+      signature: body.signature,
+      payer,
+      amountRhive: stake,
+      duelId: id,
+      notBefore: new Date(duel.created_at),
+    });
+    if (problem) return Response.json({ error: problem }, { status: 409 });
+    if (!owner) {
       await recordSpend({
         signature: body.signature,
         userKey: session.userKey,

@@ -135,10 +135,16 @@ function tokenAmount(
   return row ? BigInt(row.uiTokenAmount.amount) : BigInt(0);
 }
 
+export function entryMemo(duelId: string) {
+  return `callduel:entry:${duelId}`;
+}
+
 export async function verifyEntryPayment(input: {
   signature: string;
   payer: string;
   amountRhive: number;
+  duelId: string;
+  notBefore: Date;
 }): Promise<string | null> {
   const treasury = treasuryAddress();
   if (!treasury) return "Paid duels are not open yet.";
@@ -147,6 +153,14 @@ export async function verifyEntryPayment(input: {
     maxSupportedTransactionVersion: 0,
   });
   if (!tx || !tx.meta || tx.meta.err) return "The payment transaction was not confirmed.";
+  const paidAt = tx.blockTime ? tx.blockTime * 1000 : null;
+  if (paidAt !== null) {
+    if (paidAt < input.notBefore.getTime() - 120_000) return "The payment was made before this duel was created.";
+    if (Date.now() - paidAt > 45 * 60_000) return "The payment is too old to use for this duel.";
+  }
+  if (memoFromLogs(tx.meta.logMessages) !== entryMemo(input.duelId)) {
+    return "The payment is not marked for this duel.";
+  }
   const meta = tx.meta;
   const message = tx.transaction.message;
   const accountKeys = message.version === "legacy"

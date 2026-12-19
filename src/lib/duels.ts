@@ -233,6 +233,10 @@ export async function queueOrphanRefund(input: {
 
 export async function expireStaleDuels() {
   await refundOrphanPayments();
+  await sql(
+    `update duels set status = 'cancelled', updated_at = now()
+      where status = 'awaiting_payment' and expires_at is not null and expires_at < now()`,
+  );
   const stale = await sql<DuelRow>(
     `select * from duels
       where status = 'open' and expires_at is not null and expires_at < now()`,
@@ -335,11 +339,13 @@ export async function createDuel(user: SessionUser, entryAmountRhive: number) {
 }
 
 export async function markCreatorPaid(id: string, signature: string) {
-  await sql(
+  const updated = await sql<DuelRow>(
     `update duels set status = 'open', creator_sig = $2, updated_at = now()
-      where id = $1 and status = 'awaiting_payment'`,
+      where id = $1 and status = 'awaiting_payment'
+      returning *`,
     [id, signature],
   );
+  return Boolean(updated[0]);
 }
 
 export async function joinDuel(id: string, user: SessionUser, signature: string | null) {
@@ -347,6 +353,10 @@ export async function joinDuel(id: string, user: SessionUser, signature: string 
   const duel = await getDuel(id);
   if (!duel || duel.status !== "open") return { error: "That duel is no longer open." };
   if (duel.creator_key === user.userKey) return { error: "You cannot join your own duel." };
+  const joinerWallet = user.paymentWallet ?? user.wallet;
+  if (duel.creator_wallet && joinerWallet && duel.creator_wallet === joinerWallet) {
+    return { error: "The same wallet cannot play both sides of a duel." };
+  }
   const stake = rankedEntry(duel);
   if (stake > 0 && !signature) return { error: "This duel needs an entry payment." };
   const updated = await sql<DuelRow>(
@@ -597,9 +607,18 @@ export async function settle(id: string) {
 }
 
 export async function cancelOpen(id: string, user: SessionUser) {
-  const duel = await getDuel(id);
-  if (!duel || duel.creator_key !== user.userKey) return { error: "Only the creator can cancel." };
-  if (duel.status !== "open" && duel.status !== "awaiting_payment") return { error: "This duel can no longer be cancelled." };
+  const claimed = await sql<DuelRow>(
+    `update duels set status = 'cancelling', updated_at = now()
+      where id = $1 and creator_key = $2 and status in ('open', 'awaiting_payment', 'cancelling')
+      returning *`,
+    [id, user.userKey],
+  );
+  const duel = claimed[0];
+  if (!duel) {
+    const current = await getDuel(id);
+    if (!current || current.creator_key !== user.userKey) return { error: "Only the creator can cancel." };
+    return { error: "This duel can no longer be cancelled." };
+  }
   const stake = rankedEntry(duel);
   if (stake > 0 && duel.creator_sig && duel.creator_wallet && treasuryAddress()) {
     try {
@@ -611,14 +630,15 @@ export async function cancelOpen(id: string, user: SessionUser) {
         memo: settlementMemo(duel.id, "entry-refund"),
       });
       await sql(
-        `update duels set status = 'cancelled', refund_sig = $2, updated_at = now() where id = $1`,
+        `update duels set status = 'cancelled', refund_sig = $2, updated_at = now()
+          where id = $1 and status = 'cancelling'`,
         [id, sig],
       );
     } catch {
       return { error: "The refund could not be sent. Try again shortly." };
     }
   } else {
-    await sql(`update duels set status = 'cancelled', updated_at = now() where id = $1`, [id]);
+    await sql(`update duels set status = 'cancelled', updated_at = now() where id = $1 and status = 'cancelling'`, [id]);
   }
   return { duel: await getDuel(id) };
 }

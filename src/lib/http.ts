@@ -9,13 +9,19 @@ export function assertSameOriginWrite(request: Request): Response | null {
 }
 
 export function countryFromRequest(request: Request): string | null {
-  const raw =
-    request.headers.get("cf-ipcountry") ||
-    request.headers.get("x-vercel-ip-country") ||
-    request.headers.get("x-country-code") ||
-    "";
+  const platform = request.headers.get("x-vercel-ip-country")?.trim().toUpperCase() ?? "";
+  if (/^[A-Z]{2}$/.test(platform)) return platform;
+  if (process.env.VERCEL) return null;
+  const raw = request.headers.get("cf-ipcountry") || request.headers.get("x-country-code") || "";
   const code = raw.trim().toUpperCase();
   return /^[A-Z]{2}$/.test(code) ? code : null;
+}
+
+export function requestAddress(request: Request): string {
+  const real = request.headers.get("x-real-ip")?.trim();
+  if (real) return real;
+  const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+  return forwarded || "unknown";
 }
 
 export async function lookupCountry(request: Request): Promise<string | null> {

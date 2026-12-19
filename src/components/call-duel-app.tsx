@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   PublicKey,
   Transaction,
+  TransactionInstruction,
 } from "@solana/web3.js";
 import {
   createTransferCheckedInstruction,
@@ -466,7 +467,14 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
           ),
           APP_ID,
         );
-        return new Transaction({ feePayer: payer, recentBlockhash: latest.blockhash }).add(ix);
+        return new Transaction({ feePayer: payer, recentBlockhash: latest.blockhash }).add(
+          ix,
+          new TransactionInstruction({
+            keys: [],
+            programId: new PublicKey("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"),
+            data: Buffer.from(`callduel:entry:${pay.duelId}`, "utf8"),
+          }),
+        );
       };
       let signature: string;
       try {
@@ -897,10 +905,10 @@ function Stat({ label, value, suffix }: { label: string; value: string; suffix?:
 
 function Avatar({ url, name, tone, size = "md" }: { url?: string | null; name: string; tone: "lime" | "cyan"; size?: "sm" | "md" }) {
   const dim = size === "sm" ? "size-7" : "size-10";
-  if (url) {
+  if (url && /^https:\/\//i.test(url)) {
     return (
       // eslint-disable-next-line @next/next/no-img-element
-      <img src={url} alt="" className={`${dim} rounded-full object-cover`} />
+      <img src={url} alt="" className={`${dim} rounded-full object-cover`} referrerPolicy="no-referrer" />
     );
   }
   return (
@@ -1086,7 +1094,10 @@ function DuelPanel({
           {duel.kind === "practice" ? copy.newDuel : copy.rematch}
         </button>
       )}
-      {duel.youAreCreator && (duel.status === "open" || duel.status === "awaiting_payment") && (
+      {duel.status === "cancelling" && (
+        <p className="text-sm text-muted-foreground">Cancelling this duel and returning the entry.</p>
+      )}
+      {duel.youAreCreator && (duel.status === "open" || duel.status === "awaiting_payment" || duel.status === "cancelling") && (
         <button type="button" className="min-h-11 text-sm text-loss" onClick={onCancel}>{copy.cancel}</button>
       )}
       <button type="button" className="min-h-11 text-sm text-muted-foreground" onClick={onBack}>{copy.back}</button>

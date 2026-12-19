@@ -24,6 +24,14 @@ export async function POST(request: Request) {
   if (blocked) return blocked;
   const session = await readSession(request);
   if (!session) return Response.json({ error: "Sign in required" }, { status: 401 });
+  const active = await sql<{ count: string }>(
+    `select count(*)::text as count from duels
+      where creator_key = $1 and status in ('practice', 'awaiting_payment', 'open', 'live')`,
+    [session.userKey],
+  );
+  if (Number(active[0]?.count ?? 0) >= 8) {
+    return Response.json({ error: "Finish or cancel an open duel before starting another." }, { status: 429 });
+  }
 
   const body = (await request.json().catch(() => ({}))) as {
     practice?: boolean;

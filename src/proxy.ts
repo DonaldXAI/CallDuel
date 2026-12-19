@@ -3,11 +3,10 @@ import type { NextRequest } from "next/server";
 import { BLOCKED_COUNTRIES, FRAME_ANCESTORS } from "@/lib/cherry";
 
 function countryOf(request: NextRequest): string | null {
-  const raw =
-    request.headers.get("cf-ipcountry") ||
-    request.headers.get("x-vercel-ip-country") ||
-    request.headers.get("x-country-code") ||
-    "";
+  const platform = request.headers.get("x-vercel-ip-country")?.trim().toUpperCase() ?? "";
+  if (/^[A-Z]{2}$/.test(platform)) return platform;
+  if (process.env.VERCEL) return null;
+  const raw = request.headers.get("cf-ipcountry") || request.headers.get("x-country-code") || "";
   const code = raw.trim().toUpperCase();
   return /^[A-Z]{2}$/.test(code) ? code : null;
 }

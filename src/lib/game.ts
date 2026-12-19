@@ -43,7 +43,7 @@ export function scoreRun(seed: string, taps: Tap[], serverElapsedMs: number): { 
   let hits = 0;
   let lastT = 0;
   for (const tap of taps) {
-    if (!tap || typeof tap.index !== "number" || tap.t < lastT) {
+    if (!tap || typeof tap.index !== "number" || !Number.isFinite(tap.t) || !Number.isFinite(tap.x) || !Number.isFinite(tap.y) || tap.t < lastT) {
       return { ok: false, error: "The tap log is out of order." };
     }
     lastT = tap.t;
