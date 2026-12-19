@@ -106,7 +106,7 @@ export default function WinOverlay({
             <div className="text-[10px] font-semibold uppercase tracking-wider text-white/45">
               Final Score
             </div>
-            <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-white">
+            <div className="mt-0.5 whitespace-nowrap font-mono text-[15px] font-bold tabular-nums text-white">
               {scoreLabel}
             </div>
           </div>

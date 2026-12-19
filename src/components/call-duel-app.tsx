@@ -23,6 +23,7 @@ import { api, restoreSessionToken, setSessionToken } from "@/lib/api-client";
 import { copyFor } from "@/lib/i18n";
 import { targetsForSeed, type Tap } from "@/lib/game";
 import { walletErrorMessage } from "@/lib/wallet-errors";
+import WinOverlay from "@/components/WinOverlay";
 
 type UserView = {
   userKey: string;
@@ -86,10 +87,12 @@ type DuelMode = "free" | "ranked";
 const RUN_LIMIT_MS = 120_000;
 
 function duelPathId(initialDuelId?: string) {
-  if (initialDuelId) return initialDuelId;
-  if (typeof window === "undefined") return null;
-  const match = window.location.pathname.match(/^\/duel\/([^/]+)/);
-  return match?.[1] ?? null;
+  if (typeof window !== "undefined") {
+    const match = window.location.pathname.match(/^\/duel\/([^/]+)/);
+    if (match?.[1]) return match[1];
+    if (window.location.pathname === "/") return null;
+  }
+  return initialDuelId ?? null;
 }
 
 function remainingMs(expiresAt: string | null) {
@@ -158,9 +161,17 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
   const [pay, setPay] = useState<null | { duelId: string; kind: "create" | "join"; treasury: string }>(null);
   const [paying, setPaying] = useState(false);
   const [nowTick, setNowTick] = useState(0);
+  const [didWin, setDidWin] = useState(false);
+  const [seenWinId, setSeenWinId] = useState<string | null>(null);
   const linkedId = blink?.route?.match(/\/duel\/([^/?]+)/)?.[1] || duelPathId(initialDuelId);
   const openedLink = useRef<string | null>(null);
   const refreshedDone = useRef<string | null>(null);
+  const viewingDuelId = useRef<string | null>(null);
+
+  function adoptDuel(duel: DuelView) {
+    viewingDuelId.current = duel.id;
+    setActive(duel);
+  }
 
   useEffect(() => {
     applyCherryContextToDocument({ locale: display.locale, colorScheme: display.colorScheme ?? "dark" });
@@ -259,7 +270,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
     openedLink.current = linkedId;
     api<{ duel: DuelView }>(`/api/duels/${linkedId}`)
       .then((body) => {
-        setActive(body.duel);
+        adoptDuel(body.duel);
         setScreen("duel");
       })
       .catch((error: unknown) => setNotice(error instanceof Error ? error.message : "Duel not found"));
@@ -272,10 +283,12 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
 
   useEffect(() => {
     if (screen !== "duel" || !active) return;
+    const duelId = active.id;
     const timer = window.setInterval(() => {
-      api<{ duel: DuelView }>(`/api/duels/${active.id}`)
+      api<{ duel: DuelView }>(`/api/duels/${duelId}`)
         .then((body) => {
-          setActive(body.duel);
+          if (viewingDuelId.current !== duelId || body.duel.id !== duelId) return;
+          adoptDuel(body.duel);
           if (body.duel.status === "done" && refreshedDone.current !== body.duel.id) {
             refreshedDone.current = body.duel.id;
             void refresh();
@@ -296,7 +309,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
   async function startPractice() {
     setNotice(null);
     const body = await api<{ duel: DuelView }>("/api/duels", { method: "POST", body: JSON.stringify({ practice: true }) });
-    setActive(body.duel);
+    adoptDuel(body.duel);
     openedLink.current = body.duel.id;
     window.history.replaceState(null, "", `/duel/${body.duel.id}`);
     setScreen("play");
@@ -314,10 +327,10 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
     });
     if (body.payment) {
       setPay({ duelId: body.duel.id, kind: "create", treasury: body.payment.treasury });
-      setActive(body.duel);
+      adoptDuel(body.duel);
       return;
     }
-    setActive(body.duel);
+    adoptDuel(body.duel);
     openedLink.current = body.duel.id;
     window.history.replaceState(null, "", `/duel/${body.duel.id}`);
     setScreen("duel");
@@ -336,11 +349,11 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
         return;
       }
       setPay({ duelId: duel.id, kind: "join", treasury });
-      setActive(duel);
+      adoptDuel(duel);
       return;
     }
     const body = await api<{ duel: DuelView }>(`/api/duels/${duel.id}/join`, { method: "POST", body: JSON.stringify({}) });
-    setActive(body.duel);
+    adoptDuel(body.duel);
     openedLink.current = body.duel.id;
     window.history.replaceState(null, "", `/duel/${body.duel.id}`);
     setScreen("duel");
@@ -407,7 +420,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
         body: JSON.stringify({ signature, ageConfirmed: true }),
       });
       setPay(null);
-      setActive(body.duel);
+      adoptDuel(body.duel);
       openedLink.current = body.duel.id;
       window.history.replaceState(null, "", `/duel/${body.duel.id}`);
       setScreen("duel");
@@ -422,10 +435,45 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
   const safeClass = "mx-auto flex min-h-dvh w-full max-w-[430px] flex-col overflow-x-hidden px-3";
   const showNav = Boolean(user) && screen !== "play";
   const liveCount = mine.filter((duel) => duel.status === "live" || duel.status === "open").length + open.length;
-  const streak = user ? winStreak(mine, user.userKey) : 0;
+  const streakSource = active && (active.status === "done" || active.status === "payout_pending")
+    ? mine.some((duel) => duel.id === active.id)
+      ? mine.map((duel) => (duel.id === active.id ? active : duel))
+      : [active, ...mine]
+    : mine;
+  const streak = user ? winStreak(streakSource, user.userKey) : 0;
+  const rival = active ? (active.youAreCreator ? active.opponent : active.creator) : null;
+  const myScore = active?.yourMs ?? "—";
+  const oppScore = active?.theirMs ?? "—";
+  const currentStreak = streak;
+  const opponentHandle = rival?.handle ? `@${rival.handle}` : (rival?.displayName ?? "Opponent");
+  const winResultId =
+    user &&
+    active &&
+    screen === "duel" &&
+    active.kind !== "practice" &&
+    (active.status === "done" || active.status === "payout_pending") &&
+    !active.tie &&
+    active.winnerKey === user.userKey
+      ? active.id
+      : null;
+  if (winResultId !== seenWinId) {
+    setSeenWinId(winResultId);
+    setDidWin(winResultId !== null);
+  }
+
+  function handleShareToCherry() {
+    if (!active) return;
+    void shareDuel(active).catch((error: unknown) => setNotice(error instanceof Error ? error.message : "Share failed"));
+  }
+
+  function handleRematch() {
+    if (!active) return;
+    setDidWin(false);
+    void startDuel(active.kind === "ranked").catch((error: unknown) => setNotice(error instanceof Error ? error.message : "Rematch failed"));
+  }
 
   function openDuel(duel: DuelView) {
-    setActive(duel);
+    adoptDuel(duel);
     openedLink.current = duel.id;
     window.history.replaceState(null, "", `/duel/${duel.id}`);
     setScreen(duel.yourMs === null && (duel.status === "live" || duel.status === "practice") && (duel.creatorKey === user?.userKey || duel.opponentKey === user?.userKey) ? "play" : "duel");
@@ -476,7 +524,14 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
       </header>
 
       {shownNotice && (
-        <p role="status" className="glass rise mb-3 px-3 py-2 text-sm">
+        <p
+          role="status"
+          className={
+            didWin
+              ? "glass rise fixed inset-x-3 top-[max(12px,env(safe-area-inset-top))] z-[60] mx-auto max-w-[400px] px-3 py-2 text-sm"
+              : "glass rise mb-3 px-3 py-2 text-sm"
+          }
+        >
           {shownNotice}
         </p>
       )}
@@ -499,7 +554,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
               method: "POST",
               body: JSON.stringify({ taps, elapsedMs }),
             });
-            setActive(body.duel);
+            adoptDuel(body.duel);
             setScreen("duel");
             await refresh();
           }}
@@ -516,7 +571,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
           onPlay={() => setScreen("play")}
           onAccept={() => void join(active).catch((e) => setNotice(e.message))}
           onShare={() => void shareDuel(active).catch((e) => setNotice(e.message))}
-          onRematch={() => void startDuel(active.kind === "ranked").catch((e) => setNotice(e.message))}
+          onRematch={handleRematch}
           onBack={() => goTab("home")}
           onCancel={async () => {
             try {
@@ -648,6 +703,19 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
             <a className="inline-flex min-h-11 items-center text-cyan" href={PRIVACY_URL} target="_blank" rel="noreferrer">{copy.privacy}</a>
           </footer>
         </section>
+      )}
+
+      {user && active && (
+        <WinOverlay
+          open={didWin}
+          onClose={() => setDidWin(false)}
+          onShare={handleShareToCherry}
+          onRematch={handleRematch}
+          logoSrc="/callduel-logo.png"
+          scoreLabel={`${myScore} – ${oppScore}`}
+          streak={currentStreak}
+          opponentName={opponentHandle}
+        />
       )}
 
       {showNav && (
