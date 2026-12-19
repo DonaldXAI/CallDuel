@@ -1,6 +1,7 @@
 import { createDuel, createPractice, duelCard, listMine, listOpenDuels } from "@/lib/duels";
 import { sql } from "@/lib/db";
-import { assertSameOriginWrite, blockedCountryResponse } from "@/lib/http";
+import { assertSameOriginWrite, blockedCountryResponse, requestAddress } from "@/lib/http";
+import { ageAttested, hashNetwork } from "@/lib/session";
 import { entryAmountError, formatRhive, parseEntryAmount, rankedEntryDefault, rhiveMint, rhiveToBaseUnits } from "@/lib/rhive";
 import { readSession } from "@/lib/session";
 import { assertEntryWithinLimit, ensureTreasuryReady, rhiveDecimals, treasuryAddress } from "@/lib/solana-server";
@@ -51,7 +52,7 @@ export async function POST(request: Request) {
     if (session.guest || !session.paymentWallet) {
       return Response.json({ error: "Paid duels open inside Cherry, with your wallet already connected." }, { status: 403 });
     }
-    if (!body.ageConfirmed) {
+    if (!body.ageConfirmed || !ageAttested(session)) {
       return Response.json({ error: "Confirm you are 18 or older before a paid duel." }, { status: 403 });
     }
     if (!treasuryAddress()) {
@@ -78,7 +79,7 @@ export async function POST(request: Request) {
     }
   }
 
-  const duel = await createDuel(session, paid ? entryAmount : 0);
+  const duel = await createDuel(session, paid ? entryAmount : 0, paid ? await hashNetwork(requestAddress(request)) : null);
   return Response.json({
     duel: duel ? await duelCard(duel, session.userKey) : null,
     payment: paid

@@ -1,5 +1,6 @@
 import { duelCard, getDuel, joinDuel, queueOrphanRefund, rankedEntry } from "@/lib/duels";
-import { assertSameOriginWrite, blockedCountryResponse } from "@/lib/http";
+import { assertSameOriginWrite, blockedCountryResponse, requestAddress } from "@/lib/http";
+import { ageAttested, hashNetwork } from "@/lib/session";
 import { rhiveToBaseUnits } from "@/lib/rhive";
 import { readSession } from "@/lib/session";
 import { assertEntryWithinLimit, rhiveDecimals, verifyEntryPayment } from "@/lib/solana-server";
@@ -30,7 +31,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   let signature: string | null = null;
   if (stake > 0) {
     if (session.guest) return Response.json({ error: "Paid duels open inside Cherry." }, { status: 403 });
-    if (!body.ageConfirmed) return Response.json({ error: "Confirm you are 18 or older before a paid duel." }, { status: 403 });
+    if (!body.ageConfirmed || !ageAttested(session)) {
+      return Response.json({ error: "Confirm you are 18 or older before a paid duel." }, { status: 403 });
+    }
     if (!body.signature) return Response.json({ error: "Missing payment signature" }, { status: 400 });
     const payer = session.paymentWallet ?? session.wallet;
     if (!payer) return Response.json({ error: "No paying wallet on this session." }, { status: 409 });
@@ -81,7 +84,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     signature = body.signature;
   }
 
-  const result = await joinDuel(id, session, signature);
+  const result = await joinDuel(id, session, signature, stake > 0 ? await hashNetwork(requestAddress(request)) : null);
   if ("error" in result && result.error) {
     if (stake > 0 && signature) {
       const fresh = await getDuel(id);

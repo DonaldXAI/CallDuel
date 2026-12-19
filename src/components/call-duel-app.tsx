@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   PublicKey,
   Transaction,
@@ -26,7 +26,6 @@ import { APP_ID, PRIVACY_URL, TERMS_URL, TOKEN_DECIMALS, TOKEN_SYMBOL } from "@/
 import { formatRhive, parseEntryAmount, publicRhiveMint, RHIVE_PRESETS, rhiveToBaseUnits } from "@/lib/rhive";
 import { api, restoreSessionToken, setSessionToken } from "@/lib/api-client";
 import { copyFor } from "@/lib/i18n";
-import { targetsForSeed, type Tap } from "@/lib/game";
 import { walletErrorMessage } from "@/lib/wallet-errors";
 import WinOverlay from "@/components/WinOverlay";
 
@@ -346,6 +345,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
       setNotice(copy.age);
       return;
     }
+    if (paid) await api("/api/age", { method: "POST", body: JSON.stringify({ confirmed: true }) });
     const amount = paid ? parseEntryAmount(entryAmount) : 0;
     if (paid && (amount === null || amount < rankedMin || amount > rankedMax)) {
       setNotice(`Ranked entry must be between ${rhive(rankedMin)} and ${rhive(rankedMax)}.`);
@@ -385,6 +385,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
         setNotice(copy.age);
         return;
       }
+      await api("/api/age", { method: "POST", body: JSON.stringify({ confirmed: true }) });
       if (!treasury) {
         setNotice(copy.paidClosed);
         return;
@@ -611,23 +612,12 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
 
       {showSkeleton ? (
         <HomeSkeleton label={copy.signingIn} />
-      ) : !user ? null : screen === "play" && active?.seed ? (
+      ) : !user ? null : screen === "play" && active ? (
         <PlayRun
-          seed={active.seed}
           copy={copy}
           duel={active}
-          onHit={(hits) => {
-            void api(`/api/duels/${active.id}/progress`, {
-              method: "POST",
-              body: JSON.stringify({ hits }),
-            }).catch(() => undefined);
-          }}
-          onDone={async (taps) => {
-            const body = await api<{ duel: DuelView }>(`/api/duels/${active.id}/score`, {
-              method: "POST",
-              body: JSON.stringify({ taps }),
-            });
-            adoptDuel(body.duel);
+          onDone={async (duel) => {
+            adoptDuel(duel);
             setScreen("duel");
             await refresh();
           }}
@@ -1149,28 +1139,24 @@ function Scoreboard({ duel, copy, youLead }: { duel: DuelView; copy: ReturnType<
 }
 
 function PlayRun({
-  seed,
   copy,
   duel,
-  onHit,
   onDone,
   onError,
   onLeave,
 }: {
-  seed: string;
   copy: ReturnType<typeof copyFor>;
   duel: DuelView;
-  onHit: (hits: number) => void;
-  onDone: (taps: Tap[]) => Promise<void>;
+  onDone: (duel: DuelView) => Promise<void>;
   onError: (message: string) => void;
   onLeave: () => void;
 }) {
-  const targets = useMemo(() => targetsForSeed(seed), [seed]);
   const [index, setIndex] = useState(0);
+  const [target, setTarget] = useState<{ x: number; y: number } | null>(null);
   const [elapsed, setElapsed] = useState(0);
   const started = useRef<number | null>(null);
-  const taps = useRef<Tap[]>([]);
   const board = useRef<HTMLDivElement>(null);
+  const busy = useRef(false);
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
   const [ready, setReady] = useState(false);
@@ -1180,10 +1166,12 @@ function PlayRun({
 
   useEffect(() => {
     let cancelled = false;
-    api(`/api/duels/${duel.id}/start`, { method: "POST", body: JSON.stringify({}) })
-      .then(() => {
+    api<{ hits: number; target: { x: number; y: number } | null }>(`/api/duels/${duel.id}/start`, { method: "POST", body: JSON.stringify({}) })
+      .then((body) => {
         if (cancelled) return;
         started.current = performance.now();
+        setIndex(body.hits ?? 0);
+        setTarget(body.target);
         setReady(true);
       })
       .catch((error: unknown) => {
@@ -1199,36 +1187,41 @@ function PlayRun({
   }, [duel.id]);
 
   async function onPointer(event: React.PointerEvent<HTMLDivElement>) {
-    if (!ready || index >= targets.length || started.current === null) return;
+    if (!ready || !target || busy.current || started.current === null) return;
     const rect = board.current?.getBoundingClientRect();
     if (!rect) return;
     const x = ((event.clientX - rect.left) / rect.width) * 100;
     const y = ((event.clientY - rect.top) / rect.height) * 100;
-    const t = performance.now() - started.current;
-    const target = targets[index];
-    const hit = Math.hypot(x - target.x, y - target.y) <= 9;
-    taps.current.push({ index: hit ? index : -1, x, y, t });
-    if (!hit) return;
-    const next = index + 1;
-    setIndex(next);
-    onHit(next);
-    if (next === targets.length) {
-      try {
-        await onDone(taps.current);
-      } catch (error) {
-        onError(error instanceof Error ? error.message : "Could not save the run");
-      }
+    busy.current = true;
+    try {
+      const body = await api<{
+        ignored?: boolean;
+        hits: number;
+        target: { x: number; y: number } | null;
+        done?: boolean;
+        duel: DuelView | null;
+      }>(`/api/duels/${duel.id}/hit`, {
+        method: "POST",
+        body: JSON.stringify({ x, y }),
+      });
+      if (body.ignored) return;
+      setIndex(body.hits);
+      setTarget(body.target);
+      if (body.done && body.duel) await onDone(body.duel);
+    } catch (error) {
+      onError(error instanceof Error ? error.message : "Could not save the run");
+    } finally {
+      busy.current = false;
     }
   }
 
-  const target = targets[Math.min(index, targets.length - 1)];
   const lead = leadSide({ ...duel, yourHits: index });
   return (
     <section className="flex flex-1 flex-col gap-2">
       <Scoreboard duel={{ ...duel, yourHits: index }} copy={copy} youLead={lead} />
       <p className={`num text-center text-4xl font-bold ${clockClass}`}>{ready ? formatRunClock(remaining) : "Starting…"}</p>
       <div className="flex items-center justify-between gap-2">
-        <p className="text-[11px] tracking-wide text-muted-foreground">{copy.hit} · <span className="num">{index}/{targets.length}</span></p>
+        <p className="text-[11px] tracking-wide text-muted-foreground">{copy.hit} · <span className="num">{index}/10</span></p>
         <button type="button" className="min-h-11 px-2 text-sm font-bold text-cyan" onClick={onLeave}>{copy.back}</button>
       </div>
       <div
@@ -1236,7 +1229,7 @@ function PlayRun({
         onPointerDown={(event) => void onPointer(event)}
         className="relative min-h-[min(420px,52dvh)] flex-1 touch-none overflow-hidden border border-white/8 bg-[#0b0f17]"
       >
-        {index < targets.length && (
+        {target && (
           <span
             className="absolute size-11 -translate-x-1/2 -translate-y-1/2 rounded-full bg-lime shadow-[0_0_16px_rgb(163_255_18_/_55%)]"
             style={{ left: `${target.x}%`, top: `${target.y}%` }}

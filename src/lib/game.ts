@@ -31,6 +31,15 @@ export function targetsForSeed(seed: string, count = TARGET_COUNT): Target[] {
 
 export type Tap = { index: number; x: number; y: number; t: number };
 
+export const MIN_HIT_GAP_MS = 140;
+export const MAX_RUN_TAPS = 60;
+
+export function targetHit(seed: string, hits: number, x: number, y: number): boolean {
+  const target = targetsForSeed(seed)[hits];
+  if (!target || !Number.isFinite(x) || !Number.isFinite(y)) return false;
+  return Math.hypot(x - target.x, y - target.y) <= 9;
+}
+
 export function scoreRun(seed: string, taps: Tap[], serverElapsedMs: number): { ok: true; ms: number } | { ok: false; error: string } {
   if (!Array.isArray(taps) || taps.length < TARGET_COUNT) {
     return { ok: false, error: "The run is incomplete." };

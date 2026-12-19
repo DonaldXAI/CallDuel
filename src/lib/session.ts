@@ -14,6 +14,7 @@ export type SessionUser = {
   losses: number;
   bestMs: number | null;
   guest: boolean;
+  ageAttestedAt: string | null;
 };
 
 const secretCache = globalThis as unknown as { sessionSecret?: Promise<string> };
@@ -84,9 +85,10 @@ export async function readSession(request: Request): Promise<SessionUser | null>
     wins: number;
     losses: number;
     best_ms: number | null;
+    age_attested_at: string | null;
   }>(
     `select s.user_key, u.display_name, u.handle, u.avatar_url, s.wallet, s.payment_wallet, s.launch_token,
-            u.wins, u.losses, u.best_ms
+            u.wins, u.losses, u.best_ms, u.age_attested_at
        from sessions s
        join users u on u.user_key = s.user_key
       where s.token_hash = $1 and s.expires_at > now()`,
@@ -106,7 +108,17 @@ export async function readSession(request: Request): Promise<SessionUser | null>
     losses: Number(row.losses),
     bestMs: row.best_ms === null ? null : Number(row.best_ms),
     guest: row.user_key.startsWith("guest:"),
+    ageAttestedAt: row.age_attested_at,
   };
+}
+
+export function ageAttested(user: SessionUser): boolean {
+  if (!user.ageAttestedAt) return false;
+  return Date.now() - new Date(user.ageAttestedAt).getTime() < 24 * 60 * 60 * 1000;
+}
+
+export async function hashNetwork(address: string): Promise<string> {
+  return createHash("sha256").update(`${await secret()}:net:${address}`).digest("hex");
 }
 
 export function tokensMatch(a: string, b: string): boolean {

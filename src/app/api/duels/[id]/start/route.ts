@@ -15,6 +15,8 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const duel = await getDuel(id);
   return Response.json({
     startedAt: "startedAt" in result ? result.startedAt : null,
+    hits: "hits" in result ? result.hits : 0,
+    target: "target" in result ? result.target : null,
     duel: duel ? await duelCard(duel, session.userKey) : null,
   });
 }

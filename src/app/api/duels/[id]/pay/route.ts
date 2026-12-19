@@ -1,7 +1,7 @@
 import { duelCard, getDuel, markCreatorPaid, queueOrphanRefund, rankedEntry } from "@/lib/duels";
 import { assertSameOriginWrite, blockedCountryResponse } from "@/lib/http";
 import { rhiveToBaseUnits } from "@/lib/rhive";
-import { readSession } from "@/lib/session";
+import { ageAttested, readSession } from "@/lib/session";
 import { rhiveDecimals, verifyEntryPayment } from "@/lib/solana-server";
 import { recordSpend, signatureUsed, spendOwner } from "@/lib/spends";
 
@@ -12,6 +12,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   if (blocked) return blocked;
   const session = await readSession(request);
   if (!session) return Response.json({ error: "Sign in required" }, { status: 401 });
+  if (session.guest || !ageAttested(session)) {
+    return Response.json({ error: "Confirm you are 18 or older before a paid duel." }, { status: 403 });
+  }
   const { id } = await context.params;
   const body = (await request.json().catch(() => ({}))) as { signature?: string };
   if (!body.signature) return Response.json({ error: "Missing payment signature" }, { status: 400 });
