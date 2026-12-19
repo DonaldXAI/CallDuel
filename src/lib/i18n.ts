@@ -35,6 +35,7 @@ export type Copy = {
   limits: string;
   outside: string;
   loadingName: string;
+  signingIn: string;
   accept: string;
   share: string;
   rematch: string;
@@ -84,6 +85,7 @@ const en: Copy = {
   limits: "Unverified limit: up to $50 per transaction and $50 per wallet per day. No token approvals.",
   outside: "You are outside Cherry, so this visit is a guest session. Open CallDuel in Cherry to use your signed-in wallet.",
   loadingName: "Loading player",
+  signingIn: "Signing you in…",
   accept: "Accept duel",
   share: "Share to Cherry Chat",
   rematch: "Rematch",

@@ -2,7 +2,7 @@
 
 CallDuel is a skill duel. Both players clear the same ten targets, and the faster clean run wins. Practice and free duels need no payment. A ranked duel asks each player to pay 0.02 SOL; the winner receives the pot minus a 10% commission, and a tie refunds both entries. Ranked play stays off until `DUEL_TREASURY_SECRET` is set.
 
-The app is built to open inside Cherry. Cherry signs the player in and connects their wallet. CallDuel never asks for a recovery phrase, private key, wallet password, or one-time code, and it does not show a wallet-connect button.
+The app is built to open inside Cherry. Tapping Launch App signs the player in from the Cherry launch token and connects their wallet. CallDuel has no profile header, no login screen, and no wallet-connect button, and it never asks for a recovery phrase, private key, wallet password, or one-time code.
 
 ## Run locally
 

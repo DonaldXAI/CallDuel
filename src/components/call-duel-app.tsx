@@ -7,16 +7,15 @@ import {
   Transaction,
 } from "@solana/web3.js";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
-import { isInsideCherry } from "@cherrydotfun/miniapp-sdk";
 import {
   applyCherryContextToDocument,
   useCherryApp,
   useCherryDisplayContext,
+  useCherryEnvironment,
   useCherryMiniApp,
   useCherryBlink,
   useCherryNavigate,
   useCherryShare,
-  useCherryUser,
 } from "@cherrydotfun/miniapp-sdk/react";
 import { withAppReference, withTransactionLabel } from "@cherrydotfun/miniapp-sdk/solana";
 import { Button } from "@/components/ui/button";
@@ -104,9 +103,8 @@ function countdown(expiresAt: string | null) {
 const sol = (lamports: number) => `${(lamports / 1_000_000_000).toFixed(2)} SOL`;
 
 export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
-  const inCherry = isInsideCherry();
+  const { isEmbedded: inCherry } = useCherryEnvironment();
   const { isReady, launchToken, error: cherryError } = useCherryMiniApp();
-  const cherryUser = useCherryUser();
   const display = useCherryDisplayContext();
   const cherry = useCherryApp();
   const navigate = useCherryNavigate();
@@ -117,7 +115,6 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
   const copy = copyFor(display.locale);
   const exchanged = useRef<string | null>(null);
 
-  const [booting, setBooting] = useState(true);
   const [blocked, setBlocked] = useState(false);
   const [user, setUser] = useState<UserView | null>(null);
   const [paidOpen, setPaidOpen] = useState(false);
@@ -166,10 +163,12 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
         if (cancelled) return;
         if (access.blocked) {
           setBlocked(true);
-          setBooting(false);
           return;
         }
-        if (inCherry) return;
+        if (inCherry) {
+          setSessionToken(null);
+          return;
+        }
         if (restoreSessionToken()) {
           try {
             await refresh();
@@ -188,8 +187,6 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
         await refresh();
       } catch (error) {
         if (!cancelled) setNotice(error instanceof Error ? error.message : "Could not open CallDuel");
-      } finally {
-        if (!cancelled && !inCherry) setBooting(false);
       }
     })();
     return () => {
@@ -204,6 +201,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
     let cancelled = false;
     (async () => {
       try {
+        setSessionToken(null);
         const response = await fetch("/api/auth/cherry", {
           method: "POST",
           headers: { authorization: `Bearer ${launchToken}` },
@@ -215,8 +213,6 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
         await refresh();
       } catch (error) {
         if (!cancelled) setNotice(error instanceof Error ? error.message : "Sign-in failed");
-      } finally {
-        if (!cancelled) setBooting(false);
       }
     })();
     return () => {
@@ -227,7 +223,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
   const cherryNotice =
     inCherry && cherryError ? "Cherry did not finish signing you in. Close the app and open it again." : null;
   const shownNotice = notice ?? cherryNotice;
-  const showSkeleton = (booting && !cherryError) || !user;
+  const showSkeleton = !user && !shownNotice;
 
   useEffect(() => {
     if (!user || !linkedId || openedLink.current === linkedId) return;
@@ -257,9 +253,6 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
     paddingBottom: display.safeArea ? display.safeArea.bottom + 16 : undefined,
     paddingLeft: display.safeArea ? display.safeArea.left + 16 : undefined,
   };
-
-  const displayName = user?.displayName || cherryUser?.displayName || (inCherry && !isReady ? "" : user?.displayName);
-  const avatar = user?.avatarUrl || cherryUser?.avatarUrl;
 
   async function startPractice() {
     setNotice(null);
@@ -400,33 +393,15 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
 
   return (
     <main className={safeClass} style={pad}>
-      <header className="flex items-center gap-3 py-2">
-        {avatar ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img src={avatar} alt="" className="size-11 rounded-full object-cover" />
-        ) : (
-          <div className="size-11 rounded-full bg-muted" />
-        )}
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-base font-semibold">{displayName || copy.loadingName}</p>
-          <p className="truncate text-xs text-muted-foreground">
-            {user?.handle ? `@${user.handle}` : inCherry ? "Signed in with Cherry" : copy.title}
-          </p>
-        </div>
-        <Button variant="ghost" className="min-h-11 px-3" onClick={() => setScreen("settings")}>
-          {copy.settings}
-        </Button>
-      </header>
-
       {shownNotice && (
-        <p role="status" className="mb-3 rounded-xl bg-muted px-3 py-2 text-sm">
+        <p role="status" className="mb-3 rounded-2xl bg-card px-3 py-2 text-sm">
           {shownNotice}
         </p>
       )}
 
       {showSkeleton ? (
-        <HomeSkeleton />
-      ) : screen === "play" && active?.seed ? (
+        <HomeSkeleton label={copy.signingIn} />
+      ) : !user ? null : screen === "play" && active?.seed ? (
         <PlayRun
           seed={active.seed}
           copyHit={copy.hit}
@@ -493,19 +468,19 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
       ) : (
         <section className="flex flex-1 flex-col gap-4">
           <div>
-            <h1 className="text-2xl font-semibold tracking-tight">{copy.title}</h1>
-            <p className="mt-1 text-sm text-muted-foreground">{copy.tagline}</p>
+            <h1 className="text-[28px] font-semibold tracking-tight">{copy.title}</h1>
+            <p className="mt-1 text-sm leading-5 text-muted-foreground">{copy.tagline}</p>
           </div>
           <div className="grid gap-2">
-            <Button className="min-h-11" onClick={() => void startPractice().catch((e) => setNotice(e.message))}>
+            <Button className="min-h-12 rounded-full text-base" onClick={() => void startPractice().catch((e) => setNotice(e.message))}>
               {copy.practice}
             </Button>
-            <Button variant="secondary" className="min-h-11" onClick={() => void startDuel(false).catch((e) => setNotice(e.message))}>
+            <Button variant="secondary" className="min-h-12 rounded-full text-base" onClick={() => void startDuel(false).catch((e) => setNotice(e.message))}>
               {copy.freeDuel}
             </Button>
             <Button
               variant="outline"
-              className="min-h-11"
+              className="min-h-12 rounded-full text-base"
               disabled={!paidOpen}
               onClick={() => void startDuel(true).catch((e) => setNotice(e.message))}
             >
@@ -562,9 +537,12 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
             <ScoreList title={copy.friends} empty={copy.emptyBoard} rows={friends} onOpen={(id) => inCherry && navigate.userProfile(id)} />
           )}
 
-          <footer className="mt-auto flex flex-wrap gap-x-4 pt-4 text-xs text-muted-foreground">
-            <a className="inline-flex min-h-11 items-center underline" href={TERMS_URL} target="_blank" rel="noreferrer">{copy.terms}</a>
-            <a className="inline-flex min-h-11 items-center underline" href={PRIVACY_URL} target="_blank" rel="noreferrer">{copy.privacy}</a>
+          <footer className="mt-auto flex flex-wrap gap-x-4 pt-4 text-xs">
+            <button type="button" className="inline-flex min-h-11 items-center text-primary" onClick={() => setScreen("settings")}>
+              {copy.settings}
+            </button>
+            <a className="inline-flex min-h-11 items-center text-primary" href={TERMS_URL} target="_blank" rel="noreferrer">{copy.terms}</a>
+            <a className="inline-flex min-h-11 items-center text-primary" href={PRIVACY_URL} target="_blank" rel="noreferrer">{copy.privacy}</a>
           </footer>
         </section>
       )}
@@ -594,10 +572,11 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
   );
 }
 
-function HomeSkeleton() {
+function HomeSkeleton({ label }: { label: string }) {
   return (
-    <div className="flex flex-col gap-3" aria-hidden>
-      <div className="h-8 w-40 rounded-lg bg-muted" />
+    <div className="flex flex-col gap-3">
+      <p className="text-sm text-muted-foreground">{label}</p>
+      <div className="h-8 w-40 rounded-lg bg-muted" aria-hidden />
       <div className="h-4 w-64 rounded bg-muted" />
       <div className="h-11 rounded-lg bg-muted" />
       <div className="h-11 rounded-lg bg-muted" />
@@ -733,13 +712,13 @@ function DuelPanel({
       {duel.status === "cancelled" && <p className="text-sm text-muted-foreground">This duel was cancelled.</p>}
 
       {canAccept && (
-        <Button className="min-h-11" onClick={onAccept}>{copy.accept}</Button>
+        <Button className="min-h-12 rounded-full text-base" onClick={onAccept}>{copy.accept}</Button>
       )}
       {canPlay && (
-        <Button className="min-h-11" onClick={onPlay}>{copy.play}</Button>
+        <Button className="min-h-12 rounded-full text-base" onClick={onPlay}>{copy.play}</Button>
       )}
       {duel.status !== "practice" && (
-        <Button variant="secondary" className="min-h-11" onClick={onShare}>{copy.share}</Button>
+        <Button variant="secondary" className="min-h-12 rounded-full text-base" onClick={onShare}>{copy.share}</Button>
       )}
       {finished && (
         <Button variant="outline" className="min-h-11" onClick={onRematch}>
