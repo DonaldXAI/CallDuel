@@ -1,10 +1,18 @@
-import { sql } from "@/lib/db";
-import { duelCard, getDuel, joinDuel, rankedEntry } from "@/lib/duels";
+import { duelCard, getDuel, joinDuel, queueOrphanRefund, rankedEntry } from "@/lib/duels";
 import { assertSameOriginWrite, blockedCountryResponse } from "@/lib/http";
 import { rhiveToBaseUnits } from "@/lib/rhive";
 import { readSession } from "@/lib/session";
 import { assertEntryWithinLimit, rhiveDecimals, verifyEntryPayment } from "@/lib/solana-server";
-import { recordSpend, signatureUsed } from "@/lib/spends";
+import { recordSpend, signatureUsed, spendOwner } from "@/lib/spends";
+import { sql } from "@/lib/db";
+
+async function orphanQueued(signature: string) {
+  const rows = await sql<{ signature: string }>(
+    `select signature from orphan_refunds where signature = $1`,
+    [signature],
+  );
+  return rows.length > 0;
+}
 
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   const cross = assertSameOriginWrite(request);
@@ -26,37 +34,64 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     if (!body.signature) return Response.json({ error: "Missing payment signature" }, { status: 400 });
     const payer = session.paymentWallet ?? session.wallet;
     if (!payer) return Response.json({ error: "No paying wallet on this session." }, { status: 409 });
-    if (await signatureUsed(body.signature)) {
+
+    if (duel.opponent_sig === body.signature && duel.opponent_key === session.userKey) {
+      return Response.json({ duel: await duelCard(duel, session.userKey) });
+    }
+    if (await orphanQueued(body.signature)) {
+      return Response.json({ error: "That duel is no longer open. Your $RHIVE entry is being refunded." }, { status: 409 });
+    }
+
+    const owner = await spendOwner(body.signature);
+    if (owner && (owner.userKey !== session.userKey || owner.wallet !== payer)) {
       return Response.json({ error: "This payment was already used." }, { status: 409 });
     }
-    const decimals = await rhiveDecimals();
-    const spent = await sql<{ total: string }>(
-      `select coalesce(sum(rhive_base_units), 0)::text as total from spends
-        where wallet = $1 and created_at >= date_trunc('day', now() at time zone 'utc')`,
-      [payer],
-    );
-    const nextSpend = Number(spent[0]?.total ?? 0) / 10 ** decimals + stake;
-    const dailyError = await assertEntryWithinLimit(nextSpend);
-    if (dailyError) {
-      return Response.json({ error: "This wallet is at today's entry cap. Try again tomorrow." }, { status: 409 });
+    if (!owner) {
+      if (await signatureUsed(body.signature)) {
+        return Response.json({ error: "This payment was already used." }, { status: 409 });
+      }
+      const decimals = await rhiveDecimals();
+      const spent = await sql<{ total: string }>(
+        `select coalesce(sum(rhive_base_units), 0)::text as total from spends
+          where wallet = $1 and created_at >= date_trunc('day', now() at time zone 'utc')`,
+        [payer],
+      );
+      const nextSpend = Number(spent[0]?.total ?? 0) / 10 ** decimals + stake;
+      const dailyError = await assertEntryWithinLimit(nextSpend);
+      if (dailyError) {
+        return Response.json({ error: "This wallet is at today's entry cap. Try again tomorrow." }, { status: 409 });
+      }
+      const problem = await verifyEntryPayment({ signature: body.signature, payer, amountRhive: stake });
+      if (problem) return Response.json({ error: problem }, { status: 409 });
+      await recordSpend({
+        signature: body.signature,
+        userKey: session.userKey,
+        wallet: payer,
+        baseUnits: rhiveToBaseUnits(stake, decimals),
+      });
     }
-    const problem = await verifyEntryPayment({ signature: body.signature, payer, amountRhive: stake });
-    if (problem) return Response.json({ error: problem }, { status: 409 });
     signature = body.signature;
   }
 
   const result = await joinDuel(id, session, signature);
-  if ("error" in result && result.error) return Response.json({ error: result.error }, { status: 409 });
-  if (stake > 0 && signature) {
-    const payer = session.paymentWallet ?? session.wallet;
-    if (payer) {
-      await recordSpend({
-        signature,
-        userKey: session.userKey,
-        wallet: payer,
-        baseUnits: rhiveToBaseUnits(stake, await rhiveDecimals()),
-      });
+  if ("error" in result && result.error) {
+    if (stake > 0 && signature) {
+      const fresh = await getDuel(id);
+      const payer = session.paymentWallet ?? session.wallet;
+      if (fresh?.opponent_sig === signature && fresh.opponent_key === session.userKey) {
+        return Response.json({ duel: await duelCard(fresh, session.userKey) });
+      }
+      if (payer) {
+        await queueOrphanRefund({
+          signature,
+          duelId: id,
+          wallet: payer,
+          amountRhive: stake,
+        });
+      }
+      return Response.json({ error: "That duel is no longer open. Your $RHIVE entry is being refunded." }, { status: 409 });
     }
+    return Response.json({ error: result.error }, { status: 409 });
   }
   return Response.json({ duel: result.duel ? await duelCard(result.duel, session.userKey) : null });
 }

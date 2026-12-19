@@ -3,6 +3,7 @@ import {
   Keypair,
   PublicKey,
   Transaction,
+  TransactionInstruction,
   sendAndConfirmTransaction,
 } from "@solana/web3.js";
 import {
@@ -19,6 +20,7 @@ import { APP_ID, MAX_OUTFLOW_USD, TOKEN_DECIMALS } from "@/lib/cherry";
 import { rhiveMint, rhiveToBaseUnits } from "@/lib/rhive";
 
 const MIN_TREASURY_SOL_LAMPORTS = 10_000_000;
+const MEMO_PROGRAM = new PublicKey("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr");
 
 export function rpcUrl(): string {
   return process.env.SOLANA_RPC_URL?.trim() || "https://api.mainnet-beta.solana.com";
@@ -173,7 +175,75 @@ export async function verifyEntryPayment(input: {
   return null;
 }
 
-export async function sendRhiveFromTreasury(to: string, amountRhive: number): Promise<string> {
+function memoFromLogs(logs: string[] | null | undefined): string | null {
+  for (const line of logs ?? []) {
+    const match = line.match(/Memo \(len \d+\): "([^"]*)"/);
+    if (match?.[1]?.startsWith("callduel:")) return match[1];
+  }
+  return null;
+}
+
+export async function findTreasuryTransfer(input: {
+  to: string;
+  amountRhive: number;
+  notBefore: Date;
+  memo: string;
+  alreadyRecorded: (signature: string) => Promise<boolean>;
+}): Promise<string | null> {
+  const treasury = treasuryAddress();
+  if (!treasury) throw new Error("Paid duels are not open yet.");
+  const conn = connection();
+  const mintAddress = rhiveMint();
+  const mint = new PublicKey(mintAddress);
+  const treasuryAta = getAssociatedTokenAddressSync(mint, new PublicKey(treasury));
+  let signatures;
+  try {
+    signatures = await conn.getSignaturesForAddress(treasuryAta, { limit: 50 }, "confirmed");
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "";
+    if (message.includes("could not find account")) return null;
+    throw error;
+  }
+  const expected = rhiveToBaseUnits(input.amountRhive, await rhiveDecimals());
+  const minTime = Math.floor(input.notBefore.getTime() / 1000) - 60;
+  const reference = getAppReferenceKey(APP_ID).toBase58();
+  const memoMatches: string[] = [];
+  const legacyMatches: string[] = [];
+
+  for (const row of signatures) {
+    if (row.err || (row.blockTime != null && row.blockTime < minTime)) continue;
+    const tx = await conn.getTransaction(row.signature, {
+      commitment: "confirmed",
+      maxSupportedTransactionVersion: 0,
+    });
+    if (!tx?.meta || tx.meta.err) continue;
+    const message = tx.transaction.message;
+    const accountKeys = message.version === "legacy"
+      ? message.getAccountKeys()
+      : message.getAccountKeys({ accountKeysFromLookups: tx.meta.loadedAddresses });
+    const keys = accountKeys.keySegments().flat().map((key: { toBase58(): string }) => key.toBase58());
+    if (!keys.includes(reference)) continue;
+    const treasuryBefore = tokenAmount(tx.meta.preTokenBalances, mintAddress, treasury);
+    const treasuryAfter = tokenAmount(tx.meta.postTokenBalances, mintAddress, treasury);
+    const recipientBefore = tokenAmount(tx.meta.preTokenBalances, mintAddress, input.to);
+    const recipientAfter = tokenAmount(tx.meta.postTokenBalances, mintAddress, input.to);
+    if (treasuryBefore - treasuryAfter !== expected || recipientAfter - recipientBefore !== expected) continue;
+    const memo = memoFromLogs(tx.meta.logMessages);
+    if (memo === input.memo) memoMatches.push(row.signature);
+    else if (!memo) legacyMatches.push(row.signature);
+  }
+
+  if (memoMatches.length > 0) return memoMatches[0];
+  const unusedLegacy: string[] = [];
+  for (const signature of legacyMatches) {
+    if (!(await input.alreadyRecorded(signature))) unusedLegacy.push(signature);
+  }
+  if (unusedLegacy.length === 1) return unusedLegacy[0];
+  if (unusedLegacy.length > 1) throw new Error("More than one treasury transfer could match this payout.");
+  return null;
+}
+
+export async function sendRhiveFromTreasury(to: string, amountRhive: number, memo: string): Promise<string> {
   const treasury = treasuryKeypair();
   if (!treasury) throw new Error("Treasury is not configured");
   const problem = await assertTreasuryCanSettle(amountRhive);
@@ -205,6 +275,11 @@ export async function sendRhiveFromTreasury(to: string, amountRhive: number): Pr
       ),
       APP_ID,
     ),
+    new TransactionInstruction({
+      keys: [],
+      programId: MEMO_PROGRAM,
+      data: Buffer.from(memo, "utf8"),
+    }),
   );
   return sendAndConfirmTransaction(conn, tx, [treasury], { commitment: "confirmed" });
 }

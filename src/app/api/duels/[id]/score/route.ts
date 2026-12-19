@@ -1,5 +1,5 @@
 import { scoreRun, type Tap } from "@/lib/game";
-import { duelCard, getDuel, submitScore } from "@/lib/duels";
+import { duelCard, getDuel, serverElapsedMs, submitScore } from "@/lib/duels";
 import { assertSameOriginWrite, blockedCountryResponse } from "@/lib/http";
 import { readSession } from "@/lib/session";
 
@@ -16,8 +16,10 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   if (duel.creator_key !== session.userKey && duel.opponent_key !== session.userKey) {
     return Response.json({ error: "You are not in this duel." }, { status: 403 });
   }
-  const body = (await request.json().catch(() => ({}))) as { taps?: Tap[]; elapsedMs?: number };
-  const scored = scoreRun(duel.seed, body.taps ?? [], Number(body.elapsedMs));
+  const body = (await request.json().catch(() => ({}))) as { taps?: Tap[] };
+  const elapsed = serverElapsedMs(duel, session.userKey);
+  if (elapsed === null) return Response.json({ error: "Start the run before submitting." }, { status: 409 });
+  const scored = scoreRun(duel.seed, body.taps ?? [], elapsed);
   if (!scored.ok) return Response.json({ error: scored.error }, { status: 400 });
   const result = await submitScore(id, session, scored.ms);
   if ("error" in result && result.error) return Response.json({ error: result.error }, { status: 409 });

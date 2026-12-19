@@ -31,11 +31,11 @@ export function targetsForSeed(seed: string, count = TARGET_COUNT): Target[] {
 
 export type Tap = { index: number; x: number; y: number; t: number };
 
-export function scoreRun(seed: string, taps: Tap[], elapsedMs: number): { ok: true; ms: number } | { ok: false; error: string } {
+export function scoreRun(seed: string, taps: Tap[], serverElapsedMs: number): { ok: true; ms: number } | { ok: false; error: string } {
   if (!Array.isArray(taps) || taps.length < TARGET_COUNT) {
     return { ok: false, error: "The run is incomplete." };
   }
-  if (!Number.isFinite(elapsedMs) || elapsedMs < TARGET_COUNT * 120 || elapsedMs > 120_000) {
+  if (!Number.isFinite(serverElapsedMs) || serverElapsedMs < TARGET_COUNT * 120 || serverElapsedMs > 125_000) {
     return { ok: false, error: "The run time is not plausible." };
   }
   const targets = targetsForSeed(seed);
@@ -62,6 +62,9 @@ export function scoreRun(seed: string, taps: Tap[], elapsedMs: number): { ok: tr
     if (hits === TARGET_COUNT) break;
   }
   if (hits < TARGET_COUNT) return { ok: false, error: "Not every target was hit." };
-  const ms = Math.round(elapsedMs + misses * MISS_PENALTY_MS);
+  if (lastT > serverElapsedMs + 3_000) {
+    return { ok: false, error: "The run finished before the server clock allowed." };
+  }
+  const ms = Math.round(serverElapsedMs + misses * MISS_PENALTY_MS);
   return { ok: true, ms };
 }

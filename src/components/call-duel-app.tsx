@@ -500,7 +500,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
   const safeClass = "mx-auto flex min-h-dvh w-full max-w-[430px] flex-col overflow-x-hidden px-3";
   const showNav = Boolean(user) && screen !== "play";
   const liveCount = mine.filter((duel) => duel.status === "live" || duel.status === "open").length + open.length;
-  const streakSource = active && (active.status === "done" || active.status === "payout_pending")
+  const streakSource = active && (active.status === "done" || active.status === "payout_pending" || active.status === "paying" || active.status === "settling")
     ? mine.some((duel) => duel.id === active.id)
       ? mine.map((duel) => (duel.id === active.id ? active : duel))
       : [active, ...mine]
@@ -516,7 +516,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
     active &&
     screen === "duel" &&
     active.kind !== "practice" &&
-    (active.status === "done" || active.status === "payout_pending") &&
+    (active.status === "done" || active.status === "payout_pending" || active.status === "paying") &&
     !active.tie &&
     active.winnerKey === user.userKey
       ? active.id
@@ -614,10 +614,10 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
               body: JSON.stringify({ hits }),
             }).catch(() => undefined);
           }}
-          onDone={async (taps, elapsedMs) => {
+          onDone={async (taps) => {
             const body = await api<{ duel: DuelView }>(`/api/duels/${active.id}/score`, {
               method: "POST",
-              body: JSON.stringify({ taps, elapsedMs }),
+              body: JSON.stringify({ taps }),
             });
             adoptDuel(body.duel);
             setScreen("duel");
@@ -1024,7 +1024,7 @@ function DuelPanel({
   const participant = duel.creatorKey === userKey || duel.opponentKey === userKey;
   const canPlay = participant && duel.yourMs === null && (duel.status === "live" || duel.status === "practice");
   const canAccept = !participant && duel.status === "open";
-  const finished = duel.status === "done" || duel.status === "payout_pending";
+  const finished = duel.status === "done" || duel.status === "payout_pending" || duel.status === "paying" || duel.status === "settling";
   const youLead = leadSide(duel);
   const left = remainingMs(duel.expiresAt);
   const urgent = duel.status === "open" && left !== null && left > 0 && left <= 10_000;
@@ -1064,7 +1064,7 @@ function DuelPanel({
       {duel.status === "live" && duel.yourMs !== null && duel.theirMs === null && (
         <p className="text-sm text-muted-foreground">Your run is in. Waiting for your rival.</p>
       )}
-      {duel.status === "payout_pending" && (
+      {(duel.status === "payout_pending" || duel.status === "paying" || duel.status === "settling") && (
         <p className="text-sm text-muted-foreground">The result is set. The payout will retry shortly.</p>
       )}
       {(duel.status === "expired" || duel.status === "refund_pending") && (
@@ -1150,7 +1150,7 @@ function PlayRun({
   copy: ReturnType<typeof copyFor>;
   duel: DuelView;
   onHit: (hits: number) => void;
-  onDone: (taps: Tap[], elapsedMs: number) => Promise<void>;
+  onDone: (taps: Tap[]) => Promise<void>;
   onError: (message: string) => void;
   onLeave: () => void;
 }) {
@@ -1160,20 +1160,35 @@ function PlayRun({
   const started = useRef<number | null>(null);
   const taps = useRef<Tap[]>([]);
   const board = useRef<HTMLDivElement>(null);
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
+  const [ready, setReady] = useState(false);
   const remaining = RUN_LIMIT_MS - elapsed;
   const finalSeconds = remaining <= 10_000;
   const clockClass = finalSeconds ? "shake text-loss" : elapsed > 60_000 ? "text-lime" : "text-white";
 
   useEffect(() => {
-    started.current = performance.now();
+    let cancelled = false;
+    api(`/api/duels/${duel.id}/start`, { method: "POST", body: JSON.stringify({}) })
+      .then(() => {
+        if (cancelled) return;
+        started.current = performance.now();
+        setReady(true);
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) onErrorRef.current(error instanceof Error ? error.message : "Could not start the run");
+      });
     const timer = window.setInterval(() => {
       if (started.current !== null) setElapsed(performance.now() - started.current);
     }, 100);
-    return () => window.clearInterval(timer);
-  }, []);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [duel.id]);
 
   async function onPointer(event: React.PointerEvent<HTMLDivElement>) {
-    if (index >= targets.length || started.current === null) return;
+    if (!ready || index >= targets.length || started.current === null) return;
     const rect = board.current?.getBoundingClientRect();
     if (!rect) return;
     const x = ((event.clientX - rect.left) / rect.width) * 100;
@@ -1188,7 +1203,7 @@ function PlayRun({
     onHit(next);
     if (next === targets.length) {
       try {
-        await onDone(taps.current, t);
+        await onDone(taps.current);
       } catch (error) {
         onError(error instanceof Error ? error.message : "Could not save the run");
       }
@@ -1200,7 +1215,7 @@ function PlayRun({
   return (
     <section className="flex flex-1 flex-col gap-2">
       <Scoreboard duel={{ ...duel, yourHits: index }} copy={copy} youLead={lead} />
-      <p className={`num text-center text-4xl font-bold ${clockClass}`}>{formatRunClock(remaining)}</p>
+      <p className={`num text-center text-4xl font-bold ${clockClass}`}>{ready ? formatRunClock(remaining) : "Starting…"}</p>
       <div className="flex items-center justify-between gap-2">
         <p className="text-[11px] tracking-wide text-muted-foreground">{copy.hit} · <span className="num">{index}/{targets.length}</span></p>
         <button type="button" className="min-h-11 px-2 text-sm font-bold text-cyan" onClick={onLeave}>{copy.back}</button>

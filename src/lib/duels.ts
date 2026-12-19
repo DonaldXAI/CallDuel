@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { sql } from "@/lib/db";
+import { sql, withConnection } from "@/lib/db";
 import { COMMISSION_BPS, OPEN_DUEL_MS, TARGET_COUNT } from "@/lib/cherry";
-import { sendRhiveFromTreasury, treasuryAddress } from "@/lib/solana-server";
+import { findTreasuryTransfer, sendRhiveFromTreasury, treasuryAddress } from "@/lib/solana-server";
 import type { SessionUser } from "@/lib/session";
 
 export type DuelRow = {
@@ -25,6 +25,11 @@ export type DuelRow = {
   expires_at: string | null;
   creator_hits: number | null;
   opponent_hits: number | null;
+  creator_started_at: string | null;
+  opponent_started_at: string | null;
+  result_recorded: boolean;
+  creator_refund_sig: string | null;
+  opponent_refund_sig: string | null;
 };
 
 export type PlayerCard = {
@@ -107,51 +112,191 @@ export async function getDuel(id: string): Promise<DuelRow | null> {
   return rows[0] ?? null;
 }
 
+async function signatureAlreadyPaid(signature: string): Promise<boolean> {
+  const rows = await sql<{ signature: string }>(
+    `select payout_sig as signature from duels where payout_sig = $1
+     union
+     select refund_sig as signature from duels where refund_sig = $1
+     union
+     select creator_refund_sig as signature from duels where creator_refund_sig = $1
+     union
+     select opponent_refund_sig as signature from duels where opponent_refund_sig = $1
+     union
+     select refund_sig as signature from orphan_refunds where refund_sig = $1
+     limit 1`,
+    [signature],
+  );
+  return rows.length > 0;
+}
+
+function settlementMemo(duelId: string, purpose: string) {
+  return `callduel:${duelId}:${purpose}`;
+}
+
+const settleLocks = globalThis as unknown as { callDuelSettleLocks?: Set<string> };
+
+async function withDuelLock(id: string, fn: () => Promise<void>) {
+  settleLocks.callDuelSettleLocks ??= new Set();
+  if (settleLocks.callDuelSettleLocks.has(id)) return;
+  settleLocks.callDuelSettleLocks.add(id);
+  try {
+    await withConnection(async (query) => {
+      const rows = await query<{ locked: boolean }>(
+        "select pg_try_advisory_lock(872341, hashtext($1)) as locked",
+        [id],
+      );
+      if (!rows[0]?.locked) return;
+      try {
+        await fn();
+      } finally {
+        await query("select pg_advisory_unlock(872341, hashtext($1))", [id]);
+      }
+    });
+  } finally {
+    settleLocks.callDuelSettleLocks.delete(id);
+  }
+}
+
+async function lockedPay(
+  id: string,
+  run: () => Promise<void>,
+) {
+  await withDuelLock(id, run);
+}
+
+async function payFromTreasury(input: {
+  to: string;
+  amountRhive: number;
+  notBefore: Date;
+  knownSig: string | null;
+  memo: string;
+}): Promise<string> {
+  if (input.knownSig) return input.knownSig;
+  const found = await findTreasuryTransfer({
+    to: input.to,
+    amountRhive: input.amountRhive,
+    notBefore: input.notBefore,
+    memo: input.memo,
+    alreadyRecorded: signatureAlreadyPaid,
+  });
+  if (found) return found;
+  return sendRhiveFromTreasury(input.to, input.amountRhive, input.memo);
+}
+
+export async function refundOrphanPayments() {
+  const pending = await sql<{
+    signature: string;
+    wallet: string;
+    amount_rhive: string | number;
+    created_at: string;
+  }>(`select signature, wallet, amount_rhive, created_at from orphan_refunds where status = 'pending'`);
+  for (const row of pending) {
+    await lockedPay(`orphan:${row.signature}`, async () => {
+      const fresh = await sql<{ status: string }>(
+        `select status from orphan_refunds where signature = $1`,
+        [row.signature],
+      );
+      if (fresh[0]?.status !== "pending") return;
+      try {
+        const sig = await payFromTreasury({
+          to: row.wallet,
+          amountRhive: Number(row.amount_rhive),
+          notBefore: new Date(row.created_at),
+          knownSig: null,
+          memo: `callduel:orphan:${row.signature}`,
+        });
+        await sql(
+          `update orphan_refunds set status = 'done', refund_sig = $2 where signature = $1 and status = 'pending'`,
+          [row.signature, sig],
+        );
+      } catch {
+        // Leave it pending for the next read.
+      }
+    });
+  }
+}
+
+export async function queueOrphanRefund(input: {
+  signature: string;
+  duelId: string;
+  wallet: string;
+  amountRhive: number;
+}) {
+  await sql(
+    `insert into orphan_refunds (signature, duel_id, wallet, amount_rhive, status)
+     values ($1, $2, $3, $4, 'pending')
+     on conflict (signature) do nothing`,
+    [input.signature, input.duelId, input.wallet, input.amountRhive],
+  );
+  await refundOrphanPayments();
+}
+
 export async function expireStaleDuels() {
+  await refundOrphanPayments();
   const stale = await sql<DuelRow>(
     `select * from duels
       where status = 'open' and expires_at is not null and expires_at < now()`,
   );
   for (const duel of stale) {
-    const stake = rankedEntry(duel);
-    if (stake > 0 && duel.creator_sig && duel.creator_wallet && treasuryAddress()) {
-      try {
-        const sig = await sendRhiveFromTreasury(duel.creator_wallet, stake);
+    await lockedPay(duel.id, async () => {
+      const current = await getDuel(duel.id);
+      if (!current || current.status !== "open") return;
+      const stake = rankedEntry(current);
+      if (stake > 0 && current.creator_sig && current.creator_wallet && treasuryAddress()) {
+        try {
+          const sig = await payFromTreasury({
+            to: current.creator_wallet,
+            amountRhive: stake,
+            notBefore: new Date(current.created_at),
+            knownSig: current.refund_sig,
+            memo: settlementMemo(current.id, "entry-refund"),
+          });
+          await sql(
+            `update duels set status = 'expired', refund_sig = $2, updated_at = now()
+              where id = $1 and status = 'open'`,
+            [current.id, sig],
+          );
+        } catch {
+          await sql(
+            `update duels set status = 'refund_pending', updated_at = now()
+              where id = $1 and status = 'open'`,
+            [current.id],
+          );
+        }
+      } else {
         await sql(
-          `update duels set status = 'expired', refund_sig = $2, updated_at = now()
+          `update duels set status = 'expired', updated_at = now()
             where id = $1 and status = 'open'`,
-          [duel.id, sig],
-        );
-      } catch {
-        await sql(
-          `update duels set status = 'refund_pending', updated_at = now()
-            where id = $1 and status = 'open'`,
-          [duel.id],
+          [current.id],
         );
       }
-    } else {
-      await sql(
-        `update duels set status = 'expired', updated_at = now()
-          where id = $1 and status = 'open'`,
-        [duel.id],
-      );
-    }
+    });
   }
 
   const pending = await sql<DuelRow>(`select * from duels where status = 'refund_pending'`);
   for (const duel of pending) {
-    const stake = rankedEntry(duel);
-    if (stake > 0 && duel.creator_wallet && treasuryAddress()) {
-      try {
-        const sig = await sendRhiveFromTreasury(duel.creator_wallet, stake);
-        await sql(
-          `update duels set status = 'expired', refund_sig = $2, updated_at = now() where id = $1 and status = 'refund_pending'`,
-          [duel.id, sig],
-        );
-      } catch {
-        // Leave it pending for the next read.
+    await lockedPay(duel.id, async () => {
+      const current = await getDuel(duel.id);
+      if (!current || current.status !== "refund_pending") return;
+      const stake = rankedEntry(current);
+      if (stake > 0 && current.creator_wallet && treasuryAddress()) {
+        try {
+          const sig = await payFromTreasury({
+            to: current.creator_wallet,
+            amountRhive: stake,
+            notBefore: new Date(current.created_at),
+            knownSig: current.refund_sig,
+            memo: settlementMemo(current.id, "entry-refund"),
+          });
+          await sql(
+            `update duels set status = 'expired', refund_sig = $2, updated_at = now() where id = $1 and status = 'refund_pending'`,
+            [current.id, sig],
+          );
+        } catch {
+          // Leave it pending for the next read.
+        }
       }
-    }
+    });
   }
 }
 
@@ -242,6 +387,81 @@ async function recordResult(userKey: string, won: boolean, ms: number) {
   );
 }
 
+export async function startRun(id: string, user: SessionUser) {
+  const duel = await getDuel(id);
+  if (!duel) return { error: "Duel not found." };
+  if (duel.status !== "live" && duel.status !== "practice") return { error: "This duel is not in play." };
+  if (duel.creator_key === user.userKey) {
+    if (duel.creator_ms !== null) return { error: "This run is already scored." };
+    await sql(
+      `update duels set creator_started_at = coalesce(creator_started_at, now()), updated_at = now() where id = $1`,
+      [id],
+    );
+  } else if (duel.opponent_key === user.userKey) {
+    if (duel.opponent_ms !== null) return { error: "This run is already scored." };
+    await sql(
+      `update duels set opponent_started_at = coalesce(opponent_started_at, now()), updated_at = now() where id = $1`,
+      [id],
+    );
+  } else {
+    return { error: "You are not in this duel." };
+  }
+  const fresh = await getDuel(id);
+  const started = fresh?.creator_key === user.userKey ? fresh.creator_started_at : fresh?.opponent_started_at;
+  if (!started) return { error: "The run could not be started." };
+  return { startedAt: started };
+}
+
+export function serverElapsedMs(duel: DuelRow, userKey: string): number | null {
+  const started = duel.creator_key === userKey ? duel.creator_started_at : duel.opponent_key === userKey ? duel.opponent_started_at : null;
+  if (!started) return null;
+  return Date.now() - new Date(started).getTime();
+}
+
+async function recordResultsIfNeeded(duel: DuelRow) {
+  const recorded = await sql<DuelRow>(
+    `update duels set result_recorded = true, updated_at = now()
+      where id = $1 and result_recorded = false
+      returning *`,
+    [duel.id],
+  );
+  if (!recorded[0]) return;
+  if (duel.winner_key && duel.opponent_key && duel.creator_ms !== null && duel.opponent_ms !== null) {
+    const loser = duel.winner_key === duel.creator_key ? duel.opponent_key : duel.creator_key;
+    await recordResult(duel.winner_key, true, duel.winner_key === duel.creator_key ? duel.creator_ms : duel.opponent_ms);
+    await recordResult(loser, false, loser === duel.creator_key ? duel.creator_ms : duel.opponent_ms);
+  } else if (duel.opponent_key && duel.creator_ms !== null && duel.opponent_ms !== null) {
+    await sql(
+      `update users set best_ms = case when best_ms is null or $2 < best_ms then $2 else best_ms end, updated_at = now() where user_key = $1`,
+      [duel.creator_key, duel.creator_ms],
+    );
+    await sql(
+      `update users set best_ms = case when best_ms is null or $2 < best_ms then $2 else best_ms end, updated_at = now() where user_key = $1`,
+      [duel.opponent_key, duel.opponent_ms],
+    );
+  }
+}
+
+export async function finishIfReady(id: string) {
+  await sql(
+    `update duels
+        set status = 'settling',
+            winner_key = case
+              when creator_ms < opponent_ms then creator_key
+              when opponent_ms < creator_ms then opponent_key
+              else null
+            end,
+            updated_at = now()
+      where id = $1
+        and status = 'live'
+        and creator_ms is not null
+        and opponent_ms is not null`,
+    [id],
+  );
+  await settle(id);
+  return getDuel(id);
+}
+
 export async function submitScore(id: string, user: SessionUser, ms: number) {
   const duel = await getDuel(id);
   if (!duel) return { error: "Duel not found." };
@@ -251,10 +471,14 @@ export async function submitScore(id: string, user: SessionUser, ms: number) {
 
   if (duel.status === "practice") {
     if (duel.creator_ms !== null) return { error: "This run is already scored." };
-    await sql(
-      `update duels set creator_ms = $2, creator_hits = $3, status = 'done', updated_at = now() where id = $1`,
+    if (!duel.creator_started_at) return { error: "Start the run before submitting." };
+    const saved = await sql<DuelRow>(
+      `update duels set creator_ms = $2, creator_hits = $3, status = 'done', updated_at = now()
+        where id = $1 and status = 'practice' and creator_ms is null
+        returning *`,
       [id, ms, TARGET_COUNT],
     );
+    if (!saved[0]) return { error: "This run is already scored." };
     await sql(
       `update users set best_ms = case when best_ms is null or $2 < best_ms then $2 else best_ms end, updated_at = now() where user_key = $1`,
       [user.userKey, ms],
@@ -265,67 +489,111 @@ export async function submitScore(id: string, user: SessionUser, ms: number) {
   if (duel.status !== "live") return { error: "This duel is not in play." };
   if (isCreator && duel.creator_ms !== null) return { error: "You already submitted this run." };
   if (isOpponent && duel.opponent_ms !== null) return { error: "You already submitted this run." };
+  if (isCreator && !duel.creator_started_at) return { error: "Start the run before submitting." };
+  if (isOpponent && !duel.opponent_started_at) return { error: "Start the run before submitting." };
 
-  if (isCreator) {
-    await sql(`update duels set creator_ms = $2, creator_hits = $3, updated_at = now() where id = $1`, [id, ms, TARGET_COUNT]);
-  } else {
-    await sql(`update duels set opponent_ms = $2, opponent_hits = $3, updated_at = now() where id = $1`, [id, ms, TARGET_COUNT]);
-  }
+  const saved = isCreator
+    ? await sql<DuelRow>(
+        `update duels set creator_ms = $2, creator_hits = $3, updated_at = now()
+          where id = $1 and status = 'live' and creator_ms is null
+          returning *`,
+        [id, ms, TARGET_COUNT],
+      )
+    : await sql<DuelRow>(
+        `update duels set opponent_ms = $2, opponent_hits = $3, updated_at = now()
+          where id = $1 and status = 'live' and opponent_ms is null
+          returning *`,
+        [id, ms, TARGET_COUNT],
+      );
+  if (!saved[0]) return { error: "You already submitted this run." };
 
-  const updated = await getDuel(id);
-  if (!updated || updated.creator_ms === null || updated.opponent_ms === null) {
-    return { duel: updated };
-  }
-
-  let winner: string | null = null;
-  if (updated.creator_ms < updated.opponent_ms) winner = updated.creator_key;
-  else if (updated.opponent_ms < updated.creator_ms) winner = updated.opponent_key;
-
-  await sql(`update duels set status = 'settling', winner_key = $2, updated_at = now() where id = $1`, [id, winner]);
-
-  if (winner && updated.opponent_key) {
-    const loser = winner === updated.creator_key ? updated.opponent_key : updated.creator_key;
-    await recordResult(winner, true, winner === updated.creator_key ? updated.creator_ms : updated.opponent_ms);
-    await recordResult(loser, false, loser === updated.creator_key ? updated.creator_ms : updated.opponent_ms);
-  } else if (updated.opponent_key) {
-    await sql(
-      `update users set best_ms = case when best_ms is null or $2 < best_ms then $2 else best_ms end, updated_at = now() where user_key = $1`,
-      [updated.creator_key, updated.creator_ms],
-    );
-    await sql(
-      `update users set best_ms = case when best_ms is null or $2 < best_ms then $2 else best_ms end, updated_at = now() where user_key = $1`,
-      [updated.opponent_key, updated.opponent_ms],
-    );
-  }
-
-  await settle(id);
-  return { duel: await getDuel(id) };
+  return { duel: await finishIfReady(id) };
 }
 
 export async function settle(id: string) {
-  const duel = await getDuel(id);
-  if (!duel || (duel.status !== "settling" && duel.status !== "payout_pending")) return;
-  const stake = rankedEntry(duel);
-  if (stake <= 0) {
-    await sql(`update duels set status = 'done', updated_at = now() where id = $1`, [id]);
-    return;
-  }
-  const pot = stake * 2;
-  const commission = Math.round(pot * COMMISSION_BPS) / 10_000;
-  try {
-    if (!duel.winner_key) {
-      if (duel.creator_wallet) await sendRhiveFromTreasury(duel.creator_wallet, stake);
-      if (duel.opponent_wallet) await sendRhiveFromTreasury(duel.opponent_wallet, stake);
-      await sql(`update duels set status = 'done', updated_at = now() where id = $1`, [id]);
+  await withDuelLock(id, async () => {
+    await sql(
+      `update duels
+          set status = 'settling',
+              winner_key = case
+                when creator_ms < opponent_ms then creator_key
+                when opponent_ms < creator_ms then opponent_key
+                else null
+              end,
+              updated_at = now()
+        where id = $1
+          and status = 'live'
+          and creator_ms is not null
+          and opponent_ms is not null`,
+      [id],
+    );
+    const pending = await getDuel(id);
+    if (!pending) return;
+    if (pending.status === "settling" || pending.status === "paying" || pending.status === "payout_pending") {
+      await recordResultsIfNeeded(pending);
+    }
+    const claimed = await sql<DuelRow>(
+      `update duels set status = 'paying', updated_at = now()
+        where id = $1 and status in ('settling', 'payout_pending', 'paying')
+        returning *`,
+      [id],
+    );
+    const duel = claimed[0];
+    if (!duel) return;
+    const stake = rankedEntry(duel);
+    if (stake <= 0) {
+      await sql(`update duels set status = 'done', updated_at = now() where id = $1 and status = 'paying'`, [id]);
       return;
     }
-    const winnerWallet = duel.winner_key === duel.creator_key ? duel.creator_wallet : duel.opponent_wallet;
-    if (!winnerWallet) throw new Error("Winner wallet missing");
-    const sig = await sendRhiveFromTreasury(winnerWallet, pot - commission);
-    await sql(`update duels set status = 'done', payout_sig = $2, updated_at = now() where id = $1`, [id, sig]);
-  } catch {
-    await sql(`update duels set status = 'payout_pending', updated_at = now() where id = $1`, [id]);
-  }
+    const pot = stake * 2;
+    const commission = Math.round(pot * COMMISSION_BPS) / 10_000;
+    const notBefore = new Date(duel.created_at);
+    try {
+      if (!duel.winner_key) {
+        if (!duel.creator_wallet || !duel.opponent_wallet) throw new Error("Refund wallet missing");
+        const creatorSig = await payFromTreasury({
+          to: duel.creator_wallet,
+          amountRhive: stake,
+          notBefore,
+          knownSig: duel.creator_refund_sig,
+          memo: settlementMemo(id, "creator-refund"),
+        });
+        await sql(
+          `update duels set creator_refund_sig = $2, updated_at = now() where id = $1 and creator_refund_sig is null`,
+          [id, creatorSig],
+        );
+        const current = await getDuel(id);
+        const opponentSig = await payFromTreasury({
+          to: duel.opponent_wallet,
+          amountRhive: stake,
+          notBefore,
+          knownSig: current?.opponent_refund_sig ?? null,
+          memo: settlementMemo(id, "opponent-refund"),
+        });
+        await sql(
+          `update duels set opponent_refund_sig = $2, updated_at = now() where id = $1 and opponent_refund_sig is null`,
+          [id, opponentSig],
+        );
+        await sql(`update duels set status = 'done', updated_at = now() where id = $1 and status = 'paying'`, [id]);
+        return;
+      }
+      const winnerWallet = duel.winner_key === duel.creator_key ? duel.creator_wallet : duel.opponent_wallet;
+      if (!winnerWallet) throw new Error("Winner wallet missing");
+      const sig = await payFromTreasury({
+        to: winnerWallet,
+        amountRhive: pot - commission,
+        notBefore,
+        knownSig: duel.payout_sig,
+        memo: settlementMemo(id, "payout"),
+      });
+      await sql(
+        `update duels set status = 'done', payout_sig = $2, updated_at = now() where id = $1 and status = 'paying'`,
+        [id, sig],
+      );
+    } catch {
+      await sql(`update duels set status = 'payout_pending', updated_at = now() where id = $1 and status = 'paying'`, [id]);
+    }
+  });
 }
 
 export async function cancelOpen(id: string, user: SessionUser) {
@@ -335,7 +603,13 @@ export async function cancelOpen(id: string, user: SessionUser) {
   const stake = rankedEntry(duel);
   if (stake > 0 && duel.creator_sig && duel.creator_wallet && treasuryAddress()) {
     try {
-      const sig = await sendRhiveFromTreasury(duel.creator_wallet, stake);
+      const sig = await payFromTreasury({
+        to: duel.creator_wallet,
+        amountRhive: stake,
+        notBefore: new Date(duel.created_at),
+        knownSig: duel.refund_sig,
+        memo: settlementMemo(duel.id, "entry-refund"),
+      });
       await sql(
         `update duels set status = 'cancelled', refund_sig = $2, updated_at = now() where id = $1`,
         [id, sig],

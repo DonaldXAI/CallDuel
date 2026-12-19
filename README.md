@@ -1,6 +1,6 @@
 # CallDuel
 
-CallDuel is a skill duel. Both players clear the same ten targets, and the faster clean run wins. Practice and free duels need no payment. A ranked duel asks each player to pay the $RHIVE entry chosen for that duel; the winner receives the pot minus a 10% commission, and a tie refunds both entries. SOL is only for network fees and token-account rent. Ranked play stays off until `DUEL_TREASURY_SECRET` is set.
+CallDuel is a skill duel. Both players clear the same ten targets, and the faster clean run wins. The finish time is the server clock from the moment the run starts, not a time reported by the player's device. Practice and free duels need no payment. A ranked duel asks each player to pay the $RHIVE entry chosen for that duel; the winner receives the pot minus a 10% commission, and a tie refunds both entries. SOL is only for network fees and token-account rent. Ranked play stays off until `DUEL_TREASURY_SECRET` is set.
 
 The primary token is $RHIVE (RaidHive), mint `63F3fcfyxN29bunho5QgB1vWpkwCCRQs2ToFYhwbjupx`, with 6 decimals on Solana. Ranked entries, payouts, and refunds transfer $RHIVE. SOL in the treasury wallet pays network fees and token-account rent.
 

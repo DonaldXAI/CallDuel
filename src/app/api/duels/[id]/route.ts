@@ -1,4 +1,4 @@
-import { cancelOpen, duelCard, expireStaleDuels, getDuel, settle } from "@/lib/duels";
+import { cancelOpen, duelCard, expireStaleDuels, finishIfReady, getDuel, settle } from "@/lib/duels";
 import { assertSameOriginWrite, blockedCountryResponse } from "@/lib/http";
 import { readSession } from "@/lib/session";
 
@@ -11,7 +11,8 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   await expireStaleDuels();
   let duel = await getDuel(id);
   if (!duel) return Response.json({ error: "Duel not found" }, { status: 404 });
-  if (duel.status === "payout_pending" || duel.status === "settling") await settle(id);
+  if (duel.status === "live" && duel.creator_ms !== null && duel.opponent_ms !== null) await finishIfReady(id);
+  else if (duel.status === "payout_pending" || duel.status === "settling" || duel.status === "paying") await settle(id);
   duel = await getDuel(id);
   return Response.json({ duel: duel ? await duelCard(duel, session.userKey) : null });
 }
