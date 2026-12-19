@@ -49,6 +49,17 @@ export async function POST(request: Request) {
   const paid = Boolean(body.paid);
   let entryAmount = 0;
   if (paid) {
+    const played = await sql<{ count: string }>(
+      `select count(*)::text as count from duels
+        where entry_amount_rhive > 0
+          and created_at > now() - interval '24 hours'
+          and (creator_key = $1 or opponent_key = $1)
+          and status in ('live', 'settling', 'paying', 'payout_pending', 'done')`,
+      [session.userKey],
+    );
+    if (Number(played[0]?.count ?? 0) >= 8) {
+      return Response.json({ error: "This account already played eight ranked duels today." }, { status: 429 });
+    }
     if (session.guest || !session.paymentWallet) {
       return Response.json({ error: "Paid duels open inside Cherry, with your wallet already connected." }, { status: 403 });
     }

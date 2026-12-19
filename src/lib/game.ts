@@ -33,6 +33,17 @@ export type Tap = { index: number; x: number; y: number; t: number };
 
 export const MIN_HIT_GAP_MS = 140;
 export const MAX_RUN_TAPS = 60;
+export const POST_FETCH_MIN_MS = 200;
+
+export function reactionsLookAutomated(reactions: number[]): boolean {
+  if (reactions.length < TARGET_COUNT) return true;
+  const mean = reactions.reduce((sum, value) => sum + value, 0) / reactions.length;
+  const variance = reactions.reduce((sum, value) => sum + (value - mean) ** 2, 0) / reactions.length;
+  const sorted = [...reactions].sort((a, b) => a - b);
+  const median = sorted[Math.floor(sorted.length / 2)] ?? mean;
+  const tight = reactions.every((value) => Math.abs(value - median) <= 35);
+  return Math.sqrt(variance) < 12 && tight && mean < 260;
+}
 
 export function targetHit(seed: string, hits: number, x: number, y: number): boolean {
   const target = targetsForSeed(seed)[hits];

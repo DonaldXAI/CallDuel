@@ -16,11 +16,12 @@ export default async function OpenGraphImage({ params }: { params: Promise<{ id:
       )[0]?.display_name ?? "Challenger"
     : "CallDuel";
   const kind = duel ? duelKind(duel) : "free";
-  const finished = duel?.status === "done";
+  const finished = duel?.status === "done" && duel.creator_ms !== null && duel.opponent_ms !== null;
+  const hideName = kind === "ranked" && !finished;
   const title = finished ? "CallDuel result" : "CallDuel challenge";
   const line = finished
     ? `${duel?.creator_ms ?? "—"} ms vs ${duel?.opponent_ms ?? "—"} ms`
-    : `${creator} · ${kind} · 10 targets`;
+    : `${hideName ? "Ranked rival" : creator} · ${kind} · 10 targets`;
 
   return new ImageResponse(
     (

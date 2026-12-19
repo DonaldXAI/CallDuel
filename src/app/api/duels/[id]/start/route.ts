@@ -16,7 +16,8 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   return Response.json({
     startedAt: "startedAt" in result ? result.startedAt : null,
     hits: "hits" in result ? result.hits : 0,
-    target: "target" in result ? result.target : null,
+    waitMs: "waitMs" in result ? result.waitMs : 0,
+    target: null,
     duel: duel ? await duelCard(duel, session.userKey) : null,
   });
 }

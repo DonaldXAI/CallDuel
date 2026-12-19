@@ -59,8 +59,10 @@ type DuelView = {
   commissionRhive: number;
   winnerRhive: number;
   seed: string | null;
-  creatorKey: string;
+  creatorKey: string | null;
   opponentKey: string | null;
+  participating: boolean;
+  unfinished: boolean;
   creatorMs: number | null;
   opponentMs: number | null;
   creatorHits: number | null;
@@ -563,7 +565,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
     adoptDuel(duel);
     openedLink.current = duel.id;
     window.history.replaceState(null, "", `/duel/${duel.id}`);
-    setScreen(duel.yourMs === null && (duel.status === "live" || duel.status === "practice") && (duel.creatorKey === user?.userKey || duel.opponentKey === user?.userKey) ? "play" : "duel");
+    setScreen(duel.yourMs === null && (duel.status === "live" || duel.status === "practice") && duel.participating ? "play" : "duel");
   }
 
   function goTab(next: Screen) {
@@ -1036,7 +1038,7 @@ function DuelPanel({
   onCancel: () => void;
 }) {
   void tick;
-  const participant = duel.creatorKey === userKey || duel.opponentKey === userKey;
+  const participant = duel.participating || duel.creatorKey === userKey || duel.opponentKey === userKey;
   const canPlay = participant && duel.yourMs === null && (duel.status === "live" || duel.status === "practice");
   const canAccept = !participant && duel.status === "open" && duel.entryAmountRhive <= 0;
   const finished = duel.status === "done" || duel.status === "payout_pending" || duel.status === "paying" || duel.status === "settling";
@@ -1044,7 +1046,7 @@ function DuelPanel({
   const left = remainingMs(duel.expiresAt);
   const urgent = duel.status === "open" && left !== null && left > 0 && left <= 10_000;
   const spread = duel.yourMs !== null && duel.theirMs !== null ? Math.abs(duel.yourMs - duel.theirMs) : null;
-  const outcome = duel.tie ? "TIE" : duel.winnerKey === userKey ? "VICTORY" : participant ? "DEFEAT" : "RESULT";
+  const outcome = duel.unfinished ? "NO RESULT" : duel.tie ? "TIE" : duel.winnerKey === userKey ? "VICTORY" : participant ? "DEFEAT" : "RESULT";
   const outcomeClass = outcome === "VICTORY" ? "text-lime" : outcome === "DEFEAT" ? "text-loss" : "text-cyan";
 
   return (
@@ -1146,7 +1148,7 @@ function Scoreboard({ duel, copy, youLead }: { duel: DuelView; copy: ReturnType<
         <div className="flex min-w-0 items-center gap-2">
           <div className="min-w-0 text-right">
             <p className="truncate text-xs font-bold text-cyan">{duel.kind === "practice" ? copy.practice : rival?.displayName ?? copy.openSeat}</p>
-            <p className="num text-[11px] text-muted-foreground">{duel.kind === "practice" ? "solo" : duel.theirMs !== null ? `${duel.theirMs} ms` : `${duel.theirHits ?? 0}/10`}</p>
+            <p className="num text-[11px] text-muted-foreground">{duel.kind === "practice" ? "solo" : duel.theirMs !== null ? `${duel.theirMs} ms` : duel.theirHits === null ? "hidden" : `${duel.theirHits}/10`}</p>
           </div>
           <Avatar url={rival?.avatarUrl} name={rival?.displayName ?? "?"} tone="cyan" size="sm" />
         </div>
@@ -1178,20 +1180,39 @@ function PlayRun({
   const board = useRef<HTMLDivElement>(null);
   const busy = useRef(false);
   const onErrorRef = useRef(onError);
-  onErrorRef.current = onError;
   const [ready, setReady] = useState(false);
+  useEffect(() => {
+    onErrorRef.current = onError;
+  }, [onError]);
   const remaining = RUN_LIMIT_MS - elapsed;
   const finalSeconds = remaining <= 10_000;
   const clockClass = finalSeconds ? "shake text-loss" : elapsed > 60_000 ? "text-lime" : "text-white";
 
   useEffect(() => {
     let cancelled = false;
-    api<{ hits: number; target: { x: number; y: number } | null }>(`/api/duels/${duel.id}/start`, { method: "POST", body: JSON.stringify({}) })
-      .then((body) => {
+    const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
+    async function claim() {
+      for (let attempt = 0; attempt < 12; attempt += 1) {
+        const body = await api<{ waitMs: number; hits: number; target: { x: number; y: number } | null }>(`/api/duels/${duel.id}/target`, {
+          method: "POST",
+          body: JSON.stringify({}),
+        });
+        if (cancelled) return null;
+        if (body.target) return body;
+        await sleep(Math.max(30, body.waitMs || 30));
+      }
+      throw new Error("The next target did not load.");
+    }
+    api<{ hits: number; waitMs: number }>(`/api/duels/${duel.id}/start`, { method: "POST", body: JSON.stringify({}) })
+      .then(async (body) => {
         if (cancelled) return;
         started.current = performance.now();
         setIndex(body.hits ?? 0);
-        setTarget(body.target);
+        if (body.waitMs > 0) await sleep(body.waitMs);
+        const claimed = await claim();
+        if (cancelled || !claimed) return;
+        setIndex(claimed.hits ?? body.hits ?? 0);
+        setTarget(claimed.target);
         setReady(true);
       })
       .catch((error: unknown) => {
@@ -1217,6 +1238,7 @@ function PlayRun({
       const body = await api<{
         ignored?: boolean;
         hits: number;
+        waitMs?: number;
         target: { x: number; y: number } | null;
         done?: boolean;
         duel: DuelView | null;
@@ -1226,8 +1248,33 @@ function PlayRun({
       });
       if (body.ignored) return;
       setIndex(body.hits);
-      setTarget(body.target);
-      if (body.done && body.duel) await onDone(body.duel);
+      if (body.done && body.duel) {
+        setTarget(null);
+        await onDone(body.duel);
+        return;
+      }
+      if (body.target) {
+        setTarget(body.target);
+        return;
+      }
+      setTarget(null);
+      if (body.waitMs) await new Promise((resolve) => window.setTimeout(resolve, body.waitMs));
+      const claimed = await api<{ target: { x: number; y: number } | null; waitMs: number; hits: number }>(`/api/duels/${duel.id}/target`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      if (claimed.target) {
+        setIndex(claimed.hits);
+        setTarget(claimed.target);
+        return;
+      }
+      if (claimed.waitMs > 0) await new Promise((resolve) => window.setTimeout(resolve, claimed.waitMs));
+      const again = await api<{ target: { x: number; y: number } | null; hits: number }>(`/api/duels/${duel.id}/target`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      setIndex(again.hits);
+      setTarget(again.target);
     } catch (error) {
       onError(error instanceof Error ? error.message : "Could not save the run");
     } finally {
