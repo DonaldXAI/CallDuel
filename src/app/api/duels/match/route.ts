@@ -1,4 +1,4 @@
-import { duelCard, reserveRankedMatch } from "@/lib/duels";
+import { duelCard, readGameType, reserveRankedMatch } from "@/lib/duels";
 import { assertSameOriginWrite, blockedCountryResponse, requestAddress } from "@/lib/http";
 import { parseEntryAmount, rankedEntryDefault, rhiveMint, rhiveToBaseUnits } from "@/lib/rhive";
 import { ageAttested, hashNetwork, readSession } from "@/lib/session";
@@ -14,7 +14,9 @@ export async function POST(request: Request) {
   if (session.guest || !session.paymentWallet) {
     return Response.json({ error: "Paid duels open inside Cherry, with your wallet already connected." }, { status: 403 });
   }
-  const body = (await request.json().catch(() => ({}))) as { ageConfirmed?: boolean; entryAmountRhive?: number };
+  const body = (await request.json().catch(() => ({}))) as { ageConfirmed?: boolean; entryAmountRhive?: number; gameType?: string };
+  const gameType = body.gameType === "all" || body.gameType === undefined ? "all" : readGameType(body.gameType);
+  if (!gameType) return Response.json({ error: "Choose an open game." }, { status: 400 });
   if (!body.ageConfirmed || !ageAttested(session)) {
     return Response.json({ error: "Confirm you are 18 or older before a paid duel." }, { status: 403 });
   }
@@ -25,7 +27,7 @@ export async function POST(request: Request) {
   if (entry === null) return Response.json({ error: "Enter a ranked entry in $RHIVE." }, { status: 400 });
   const limitError = await assertEntryWithinLimit(entry);
   if (limitError) return Response.json({ error: limitError }, { status: 409 });
-  const reserved = await reserveRankedMatch(session, entry, await hashNetwork(requestAddress(request)));
+  const reserved = await reserveRankedMatch(session, entry, await hashNetwork(requestAddress(request)), gameType);
   if ("error" in reserved && reserved.error) return Response.json({ error: reserved.error }, { status: 409 });
   const duel = reserved.duel;
   if (!duel) return Response.json({ error: "No ranked match is waiting at that entry." }, { status: 409 });

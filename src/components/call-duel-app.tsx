@@ -29,6 +29,10 @@ import { copyFor } from "@/lib/i18n";
 import { walletErrorMessage } from "@/lib/wallet-errors";
 import { rankedFundingMessage } from "@/lib/funding";
 import WinOverlay from "@/components/WinOverlay";
+import { ReactionDuel } from "@/components/games/ReactionDuel";
+import { NumberSprint } from "@/components/games/NumberSprint";
+import { StopTimer } from "@/components/games/StopTimer";
+import { GAME_TYPES, GAMES, type GameType } from "@/lib/games";
 
 type UserView = {
   userKey: string;
@@ -78,6 +82,10 @@ type DuelView = {
   commissionLamports: number;
   expiresAt: string | null;
   durationLabel: string;
+  gameType: string;
+  gameLabel: string;
+  scoreLabel: string;
+  lowerIsBetter: boolean;
   tie: boolean;
   creator: PlayerCard | null;
   opponent: PlayerCard | null;
@@ -169,6 +177,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
   const [notice, setNotice] = useState<string | null>(null);
   const [ageOk, setAgeOk] = useState(false);
   const [mode, setMode] = useState<DuelMode>("free");
+  const [rail, setRail] = useState<"all" | GameType>("all");
   const [pay, setPay] = useState<null | { duelId: string; kind: "create" | "join"; treasury: string; amountRhive: number; mint: string; decimals: number; baseUnits: string }>(null);
   const [entryAmount, setEntryAmount] = useState("1000");
   const [rankedMin, setRankedMin] = useState(500);
@@ -336,7 +345,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
 
   async function startPractice() {
     setNotice(null);
-    const body = await api<{ duel: DuelView }>("/api/duels", { method: "POST", body: JSON.stringify({ practice: true }) });
+    const body = await api<{ duel: DuelView }>("/api/duels", { method: "POST", body: JSON.stringify({ practice: true, gameType: rail === "all" ? "targets" : rail }) });
     adoptDuel(body.duel);
     openedLink.current = body.duel.id;
     window.history.replaceState(null, "", `/duel/${body.duel.id}`);
@@ -360,7 +369,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
       payment: { treasury: string; mint?: string; amountRhive: number; baseUnits: string } | null;
     }>("/api/duels", {
       method: "POST",
-      body: JSON.stringify({ paid, ageConfirmed: ageOk, entryAmountRhive: paid ? amount : 0 }),
+      body: JSON.stringify({ paid, ageConfirmed: ageOk, entryAmountRhive: paid ? amount : 0, gameType: rail === "all" ? "targets" : rail }),
     });
     if (body.payment) {
       setPayNotice(null);
@@ -400,7 +409,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
       payment: { treasury: string; mint?: string; amountRhive: number; baseUnits: string };
     }>("/api/duels/match", {
       method: "POST",
-      body: JSON.stringify({ ageConfirmed: true, entryAmountRhive: amount }),
+      body: JSON.stringify({ ageConfirmed: true, entryAmountRhive: amount, gameType: rail }),
     });
     setPayNotice(null);
     setPay({
@@ -640,7 +649,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
       {showSkeleton ? (
         <HomeSkeleton label={copy.signingIn} />
       ) : !user ? null : screen === "play" && active ? (
-        <PlayRun
+        <GameStage
           copy={copy}
           duel={active}
           onDone={async (duel) => {
@@ -732,6 +741,30 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
               {copy.rankedMode} · <span className="num">{rhive(Number(entryAmount) || 0)}</span>
             </button>
           </div>
+          <div className="flex gap-1.5 overflow-x-auto pb-1">
+            <button
+              type="button"
+              className={`min-h-11 shrink-0 px-3 text-[11px] font-bold tracking-wide ${rail === "all" ? "bg-lime text-[#071000]" : "glass text-muted-foreground"}`}
+              onClick={() => setRail("all")}
+            >
+              All
+            </button>
+            {GAME_TYPES.map((id) => {
+              const game = GAMES[id];
+              const selected = rail === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  disabled={!game.enabled}
+                  className={`min-h-11 shrink-0 px-3 text-[11px] font-bold tracking-wide ${selected ? "bg-cyan text-[#041016]" : "glass text-muted-foreground"} ${game.enabled ? "" : "opacity-50"}`}
+                  onClick={() => game.enabled && setRail(id)}
+                >
+                  {game.shortLabel}{game.enabled ? "" : " · Soon"}
+                </button>
+              );
+            })}
+          </div>
           {mode === "ranked" && (
             <div className="glass flex flex-col gap-2 p-2">
               <p className="text-[10px] font-bold tracking-[0.14em] text-muted-foreground uppercase">Entry amount</p>
@@ -775,7 +808,9 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
                   void findMatch().catch((e) => setNotice(e.message));
                   return;
                 }
-                const next = open[0];
+                const filtered = rail === "all" ? open : open.filter((duel) => duel.gameType === rail);
+                const pool = filtered.length > 0 ? filtered : open;
+                const next = pool[0];
                 if (!next) {
                   setNotice(copy.noOpen);
                   return;
@@ -790,7 +825,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
             </button>
           </div>
           <p className="text-[11px] leading-4 text-muted-foreground">
-            {mode === "ranked" ? `${copy.feeNote} ${paidOpen ? "" : copy.paidClosed}`.trim() : copy.tagline}
+            {mode === "ranked" ? `${copy.feeNote} ${paidOpen ? "" : copy.paidClosed}`.trim() : rail === "all" ? "Pick a game, then create a duel or practice." : GAMES[rail].tagline}
           </p>
           {(mode === "ranked" || open.some((duel) => duel.entryAmountRhive > 0)) && (
             <label className="flex min-h-11 items-center gap-2 text-sm">
@@ -815,7 +850,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
           )}
 
           <SectionLabel>{copy.openDuels}</SectionLabel>
-          {open.length === 0 ? <Empty text={copy.emptyOpen} /> : open.map((duel) => (
+          {(rail === "all" ? open : open.filter((duel) => duel.gameType === rail)).length === 0 ? <Empty text={copy.emptyOpen} /> : (rail === "all" ? open : open.filter((duel) => duel.gameType === rail)).map((duel) => (
             <MatchCard
               key={duel.id}
               duel={duel}
@@ -967,9 +1002,10 @@ function MatchCard({
         <span className="min-w-0 flex-1">
           <span className="block truncate text-xs font-semibold">{challenger?.displayName ?? "Challenger"}</span>
           <span className="num block text-[10px] text-muted-foreground">
-            {duel.kind === "ranked" ? rhive(duel.entryAmountRhive) : duel.kind === "practice" ? copy.practice : copy.freeMode} · {duel.durationLabel}
+            {duel.kind === "ranked" ? rhive(duel.entryAmountRhive) : duel.kind === "practice" ? copy.practice : copy.freeMode} · {duel.gameLabel}
           </span>
         </span>
+        <span className="shrink-0 border border-white/10 px-1.5 py-0.5 text-[9px] font-bold tracking-wide text-cyan">{duel.gameLabel}</span>
         <span className="font-display text-[10px] font-bold tracking-widest">
           <span className="text-cyan">V</span>
           <span className="text-lime">S</span>
@@ -1133,7 +1169,8 @@ function DuelPanel({
 function leadSide(duel: DuelView) {
   if (duel.yourMs !== null && duel.theirMs !== null) {
     if (duel.yourMs === duel.theirMs) return 50;
-    return duel.yourMs < duel.theirMs ? 68 : 32;
+    const youBetter = duel.lowerIsBetter === false ? duel.yourMs > duel.theirMs : duel.yourMs < duel.theirMs;
+    return youBetter ? 68 : 32;
   }
   const yours = duel.yourHits ?? 0;
   const theirs = duel.theirHits ?? 0;
@@ -1171,6 +1208,29 @@ function Scoreboard({ duel, copy, youLead }: { duel: DuelView; copy: ReturnType<
       </div>
     </div>
   );
+}
+
+function GameStage({
+  copy,
+  duel,
+  onDone,
+  onError,
+  onLeave,
+}: {
+  copy: ReturnType<typeof copyFor>;
+  duel: DuelView;
+  onDone: (duel: DuelView) => Promise<void>;
+  onError: (message: string) => void;
+  onLeave: () => void;
+}) {
+  const finish = async (next: { id: string }) => {
+    const body = await api<{ duel: DuelView }>(`/api/duels/${next.id}`);
+    await onDone(body.duel);
+  };
+  if (duel.gameType === "reaction") return <ReactionDuel duelId={duel.id} onDone={finish} onError={onError} onLeave={onLeave} />;
+  if (duel.gameType === "number_sprint") return <NumberSprint duelId={duel.id} onDone={finish} onError={onError} onLeave={onLeave} />;
+  if (duel.gameType === "stop_timer") return <StopTimer duelId={duel.id} onDone={finish} onError={onError} onLeave={onLeave} />;
+  return <PlayRun copy={copy} duel={duel} onDone={onDone} onError={onError} onLeave={onLeave} />;
 }
 
 function PlayRun({

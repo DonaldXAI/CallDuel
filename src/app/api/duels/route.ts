@@ -1,4 +1,4 @@
-import { createDuel, createPractice, duelCard, listMine, listOpenDuels } from "@/lib/duels";
+import { createDuel, createPractice, duelCard, listMine, listOpenDuels, readGameType } from "@/lib/duels";
 import { sql } from "@/lib/db";
 import { assertSameOriginWrite, blockedCountryResponse, requestAddress } from "@/lib/http";
 import { ageAttested, hashNetwork } from "@/lib/session";
@@ -39,10 +39,14 @@ export async function POST(request: Request) {
     paid?: boolean;
     ageConfirmed?: boolean;
     entryAmountRhive?: number;
+    gameType?: string;
   };
 
+  const gameType = readGameType(body.gameType);
+  if (!gameType) return Response.json({ error: "Choose an open game." }, { status: 400 });
+
   if (body.practice) {
-    const duel = await createPractice(session);
+    const duel = await createPractice(session, gameType);
     return Response.json({ duel: duel ? await duelCard(duel, session.userKey) : null });
   }
 
@@ -100,7 +104,7 @@ export async function POST(request: Request) {
     }
   }
 
-  const duel = await createDuel(session, paid ? entryAmount : 0, paid ? await hashNetwork(requestAddress(request)) : null);
+  const duel = await createDuel(session, paid ? entryAmount : 0, paid ? await hashNetwork(requestAddress(request)) : null, gameType);
   return Response.json({
     duel: duel ? await duelCard(duel, session.userKey) : null,
     payment: paid

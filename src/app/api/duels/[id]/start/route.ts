@@ -1,4 +1,5 @@
-import { duelCard, getDuel, startRun } from "@/lib/duels";
+import { startArcade } from "@/lib/arcade";
+import { duelCard, getDuel } from "@/lib/duels";
 import { assertSameOriginWrite, blockedCountryResponse } from "@/lib/http";
 import { readSession } from "@/lib/session";
 
@@ -10,7 +11,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const session = await readSession(request);
   if (!session) return Response.json({ error: "Sign in required" }, { status: 401 });
   const { id } = await context.params;
-  const result = await startRun(id, session);
+  const result = await startArcade(id, session);
   if ("error" in result && result.error) return Response.json({ error: result.error }, { status: 409 });
   const duel = await getDuel(id);
   return Response.json({
@@ -18,6 +19,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     hits: "hits" in result ? result.hits : 0,
     waitMs: "waitMs" in result ? result.waitMs : 0,
     target: null,
+    play: "play" in result ? result.play : null,
     duel: duel ? await duelCard(duel, session.userKey) : null,
   });
 }

@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { sql, withConnection } from "@/lib/db";
 import { COMMISSION_BPS, MISS_PENALTY_MS, OPEN_DUEL_MS, TARGET_COUNT } from "@/lib/cherry";
 import { MAX_RUN_TAPS, MIN_HIT_GAP_MS, MIN_RUN_MS, POST_FETCH_MIN_MS, playerSeed, reactionFloorMs, reactionsLookAutomated, targetHit, targetsForSeed } from "@/lib/game";
+import { compareGameScores, gameMeta, parseGameType, type GameType } from "@/lib/games";
 import { findTreasuryTransfer, sendRhiveFromTreasury, treasuryAddress } from "@/lib/solana-server";
 import type { SessionUser } from "@/lib/session";
 
@@ -47,6 +48,9 @@ export type DuelRow = {
   reserved_until: string | null;
   live_at: string | null;
   updated_at: string;
+  game_type: string;
+  creator_play: string | null;
+  opponent_play: string | null;
 };
 
 export type PlayerCard = {
@@ -105,7 +109,11 @@ export function publicDuel(row: DuelRow, viewer: string) {
     theirHits: hideRivalScore ? null : row.creator_key === viewer ? row.opponent_hits : row.opponent_key === viewer ? row.creator_hits : null,
     createdAt: row.created_at,
     expiresAt: row.expires_at,
-    durationLabel: `${TARGET_COUNT} targets`,
+    gameType: row.game_type || "targets",
+    gameLabel: gameMeta(row.game_type).shortLabel,
+    scoreLabel: gameMeta(row.game_type).scoreLabel,
+    lowerIsBetter: gameMeta(row.game_type).lowerIsBetter,
+    durationLabel: gameMeta(row.game_type).shortLabel,
     tie: row.status === "done" && row.opponent_key !== null && row.winner_key === null && row.creator_ms !== null && row.opponent_ms !== null,
     unfinished: row.status === "done" && row.opponent_key !== null && (row.creator_ms === null || row.opponent_ms === null),
   };
@@ -388,15 +396,15 @@ export async function listMine(viewer: string) {
   );
 }
 
-export async function createDuel(user: SessionUser, entryAmountRhive: number, netHash: string | null) {
+export async function createDuel(user: SessionUser, entryAmountRhive: number, netHash: string | null, gameType: GameType = "targets") {
   const id = randomBytes(8).toString("hex");
   const seed = randomBytes(16).toString("hex");
   const paid = entryAmountRhive > 0;
   const expires = new Date(Date.now() + OPEN_DUEL_MS);
   await sql(
-    `insert into duels (id, status, stake_lamports, entry_amount_rhive, seed, creator_key, creator_wallet, expires_at, creator_net)
-     values ($1, $2, 0, $3, $4, $5, $6, $7, $8)`,
-    [id, paid ? "awaiting_payment" : "open", entryAmountRhive, seed, user.userKey, user.paymentWallet ?? user.wallet, expires, netHash],
+    `insert into duels (id, status, stake_lamports, entry_amount_rhive, seed, creator_key, creator_wallet, expires_at, creator_net, game_type)
+     values ($1, $2, 0, $3, $4, $5, $6, $7, $8, $9)`,
+    [id, paid ? "awaiting_payment" : "open", entryAmountRhive, seed, user.userKey, user.paymentWallet ?? user.wallet, expires, netHash, gameType],
   );
   return getDuel(id);
 }
@@ -450,7 +458,7 @@ async function pairPlayedToday(creatorKey: string, opponentKey: string) {
   return Number(recent[0]?.count ?? 0) >= 1;
 }
 
-export async function reserveRankedMatch(user: SessionUser, entryAmountRhive: number, netHash: string | null) {
+export async function reserveRankedMatch(user: SessionUser, entryAmountRhive: number, netHash: string | null, gameType: GameType | "all" = "all") {
   await expireStaleDuels();
   if ((await rankedPlayedToday(user.userKey)) >= 8) {
     return { error: "This account already played eight ranked duels today." };
@@ -458,8 +466,9 @@ export async function reserveRankedMatch(user: SessionUser, entryAmountRhive: nu
   const held = await sql<DuelRow>(
     `select * from duels
       where status = 'open' and reserved_by = $1 and reserved_until > now() and entry_amount_rhive = $2
+        and ($3 = 'all' or game_type = $3)
       limit 1`,
-    [user.userKey, entryAmountRhive],
+    [user.userKey, entryAmountRhive, gameType],
   );
   if (held[0]) return { duel: held[0] };
   if (await rankedBusy(user.userKey)) {
@@ -472,8 +481,9 @@ export async function reserveRankedMatch(user: SessionUser, entryAmountRhive: nu
         and entry_amount_rhive = $1
         and creator_key <> $2
         and (reserved_until is null or reserved_until < now() or reserved_by = $2)
+        and ($3 = 'all' or game_type = $3)
       order by random()`,
-    [entryAmountRhive, user.userKey],
+    [entryAmountRhive, user.userKey, gameType],
   );
   const eligible: DuelRow[] = [];
   for (const duel of candidates) {
@@ -562,15 +572,36 @@ export async function updateProgress(id: string, user: SessionUser, hits: number
   return { duel: await getDuel(id) };
 }
 
-async function recordResult(userKey: string, won: boolean, ms: number) {
+async function recordResult(userKey: string, won: boolean, ms: number, trackBest: boolean) {
   await sql(
     `update users
         set wins = wins + $2,
             losses = losses + $3,
-            best_ms = case when best_ms is null or $4 < best_ms then $4 else best_ms end,
+            best_ms = case when $5 and (best_ms is null or $4 < best_ms) then $4 else best_ms end,
             updated_at = now()
       where user_key = $1`,
-    [userKey, won ? 1 : 0, won ? 0 : 1, ms],
+    [userKey, won ? 1 : 0, won ? 0 : 1, ms, trackBest],
+  );
+}
+
+function winnerFor(duel: DuelRow): string | null {
+  if (duel.creator_ms === null || duel.opponent_ms === null || !duel.opponent_key) return null;
+  const result = compareGameScores(duel.game_type, duel.creator_ms, duel.opponent_ms);
+  if (result === "tie") return null;
+  return result === "creator" ? duel.creator_key : duel.opponent_key;
+}
+
+async function assignWinner(id: string) {
+  const duel = await getDuel(id);
+  if (!duel || duel.status !== "live" || duel.creator_ms === null || duel.opponent_ms === null) return;
+  await sql(
+    `update duels
+        set status = 'settling', winner_key = $2, updated_at = now()
+      where id = $1
+        and status = 'live'
+        and creator_ms is not null
+        and opponent_ms is not null`,
+    [id, winnerFor(duel)],
   );
 }
 
@@ -578,6 +609,7 @@ export async function startRun(id: string, user: SessionUser) {
   const duel = await getDuel(id);
   if (!duel) return { error: "Duel not found." };
   if (duel.status !== "live" && duel.status !== "practice") return { error: "This duel is not in play." };
+  if ((duel.game_type || "targets") !== "targets") return { error: "This duel uses a different game." };
   if (duel.creator_key === user.userKey) {
     if (duel.creator_ms !== null) return { error: "This run is already scored." };
     await sql(
@@ -618,6 +650,7 @@ export async function claimTarget(id: string, user: SessionUser) {
   const duel = await getDuel(id);
   if (!duel) return { error: "Duel not found." };
   if (duel.status !== "live" && duel.status !== "practice") return { error: "This duel is not in play." };
+  if ((duel.game_type || "targets") !== "targets") return { error: "This duel uses a different game." };
   const creator = duel.creator_key === user.userKey;
   if (!creator && duel.opponent_key !== user.userKey) return { error: "You are not in this duel." };
   const started = creator ? duel.creator_started_at : duel.opponent_started_at;
@@ -641,6 +674,7 @@ export async function recordHit(id: string, user: SessionUser, x: number, y: num
   const duel = await getDuel(id);
   if (!duel) return { error: "Duel not found." };
   if (duel.status !== "live" && duel.status !== "practice") return { error: "This duel is not in play." };
+  if ((duel.game_type || "targets") !== "targets") return { error: "This duel uses a different game." };
   const creator = duel.creator_key === user.userKey;
   const opponent = duel.opponent_key === user.userKey;
   if (!creator && !opponent) return { error: "You are not in this duel." };
@@ -739,11 +773,12 @@ async function recordResultsIfNeeded(duel: DuelRow) {
     [duel.id],
   );
   if (!recorded[0]) return;
+  const trackBest = (duel.game_type || "targets") === "targets";
   if (duel.winner_key && duel.opponent_key && duel.creator_ms !== null && duel.opponent_ms !== null) {
     const loser = duel.winner_key === duel.creator_key ? duel.opponent_key : duel.creator_key;
-    await recordResult(duel.winner_key, true, duel.winner_key === duel.creator_key ? duel.creator_ms : duel.opponent_ms);
-    await recordResult(loser, false, loser === duel.creator_key ? duel.creator_ms : duel.opponent_ms);
-  } else if (duel.opponent_key && duel.creator_ms !== null && duel.opponent_ms !== null) {
+    await recordResult(duel.winner_key, true, duel.winner_key === duel.creator_key ? duel.creator_ms : duel.opponent_ms, trackBest);
+    await recordResult(loser, false, loser === duel.creator_key ? duel.creator_ms : duel.opponent_ms, trackBest);
+  } else if (trackBest && duel.opponent_key && duel.creator_ms !== null && duel.opponent_ms !== null) {
     await sql(
       `update users set best_ms = case when best_ms is null or $2 < best_ms then $2 else best_ms end, updated_at = now() where user_key = $1`,
       [duel.creator_key, duel.creator_ms],
@@ -756,21 +791,7 @@ async function recordResultsIfNeeded(duel: DuelRow) {
 }
 
 export async function finishIfReady(id: string) {
-  await sql(
-    `update duels
-        set status = 'settling',
-            winner_key = case
-              when creator_ms < opponent_ms then creator_key
-              when opponent_ms < creator_ms then opponent_key
-              else null
-            end,
-            updated_at = now()
-      where id = $1
-        and status = 'live'
-        and creator_ms is not null
-        and opponent_ms is not null`,
-    [id],
-  );
+  await assignWinner(id);
   await settle(id);
   return getDuel(id);
 }
@@ -821,21 +842,7 @@ export async function submitScore(id: string, user: SessionUser, ms: number) {
 
 export async function settle(id: string) {
   await withDuelLock(id, async () => {
-    await sql(
-      `update duels
-          set status = 'settling',
-              winner_key = case
-                when creator_ms < opponent_ms then creator_key
-                when opponent_ms < creator_ms then opponent_key
-                else null
-              end,
-              updated_at = now()
-        where id = $1
-          and status = 'live'
-          and creator_ms is not null
-          and opponent_ms is not null`,
-      [id],
-    );
+    await assignWinner(id);
     const pending = await getDuel(id);
     if (!pending) return;
     if (pending.status === "settling" || pending.status === "paying" || pending.status === "payout_pending") {
@@ -942,15 +949,19 @@ export async function cancelOpen(id: string, user: SessionUser) {
   return { duel: await getDuel(id) };
 }
 
-export async function createPractice(user: SessionUser) {
+export async function createPractice(user: SessionUser, gameType: GameType = "targets") {
   const id = `p${randomBytes(7).toString("hex")}`;
   const seed = randomBytes(16).toString("hex");
   await sql(
-    `insert into duels (id, status, stake_lamports, seed, creator_key, creator_wallet)
-     values ($1, 'practice', 0, $2, $3, $4)`,
-    [id, seed, user.userKey, user.wallet],
+    `insert into duels (id, status, stake_lamports, seed, creator_key, creator_wallet, game_type)
+     values ($1, 'practice', 0, $2, $3, $4, $5)`,
+    [id, seed, user.userKey, user.wallet, gameType],
   );
   return getDuel(id);
+}
+
+export function readGameType(value: unknown): GameType | null {
+  return parseGameType(value);
 }
 
 export { rankedEntry as rankedEntryAmount };
