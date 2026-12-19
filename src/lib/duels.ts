@@ -486,9 +486,6 @@ export async function reserveRankedMatch(user: SessionUser, entryAmountRhive: nu
   if (eligible.length === 0) {
     return { error: "No ranked match is waiting at that entry. Create one and wait for an opponent." };
   }
-  if (eligible.length < 2) {
-    return { error: "Ranked matchmaking waits until two eligible opponents are in the queue, so the only two waiting players are not paired with each other." };
-  }
   for (const duel of eligible) {
     const claimed = await sql<DuelRow>(
       `update duels
