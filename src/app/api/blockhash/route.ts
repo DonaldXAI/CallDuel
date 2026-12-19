@@ -7,6 +7,10 @@ export async function GET(request: Request) {
   if (blocked) return blocked;
   const session = await readSession(request);
   if (!session) return Response.json({ error: "Sign in required" }, { status: 401 });
-  const latest = await connection().getLatestBlockhash("confirmed");
-  return Response.json(latest);
+  try {
+    const latest = await connection().getLatestBlockhash("confirmed");
+    return Response.json(latest);
+  } catch {
+    return Response.json({ error: "The Solana network check failed. Try again shortly." }, { status: 503 });
+  }
 }

@@ -35,8 +35,8 @@ Optional environment:
 | --- | --- |
 | `DATABASE_URL` | Postgres. Required on the published host. |
 | `SESSION_SECRET` | Optional. When unset, the app generates a session secret and stores it in the database. |
-| `SOLANA_RPC_URL` | RPC for payment checks and payouts. Defaults to mainnet. |
-| `NEXT_PUBLIC_SOLANA_RPC_URL` | RPC the wallet adapter reads. |
+| `SOLANA_RPC_URL` | RPC for payment checks and payouts. Defaults to mainnet, and retries that public endpoint if it returns 403. |
+| `NEXT_PUBLIC_SOLANA_RPC_URL` | Optional RPC for the wallet adapter. Ranked balance checks use the app server, not the browser. |
 | `DUEL_TREASURY_SECRET` | Base64 or JSON byte array of the operator keypair that receives $RHIVE entries and pays winners. Keep SOL in this wallet for fees and rent. |
 | `RHIVE_MINT` | Optional. Server mint. Defaults to `63F3fcfyxN29bunho5QgB1vWpkwCCRQs2ToFYhwbjupx`. |
 | `NEXT_PUBLIC_RHIVE_MINT` | Optional. Mint the wallet transaction uses. Set it to the same value as `RHIVE_MINT`. |

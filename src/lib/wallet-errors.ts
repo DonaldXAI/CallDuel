@@ -34,6 +34,9 @@ export function walletErrorMessage(error: unknown): string {
   if (bridge?.code === "WALLET_CHANGED" || bridge?.code === "NOT_A_SIGNER") {
     return "The paying wallet changed. Review the payment again for the new wallet.";
   }
+  if (error instanceof Error && /failed to get balance|Access forbidden/i.test(error.message)) {
+    return "The Solana balance check failed. Try the payment again shortly.";
+  }
   if (error instanceof Error && error.message) return error.message;
   return "The payment did not go through.";
 }

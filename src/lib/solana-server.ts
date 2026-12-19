@@ -18,16 +18,15 @@ import {
 import { getAppReferenceKey, withAppReference } from "@cherrydotfun/miniapp-sdk/solana";
 import { APP_ID, MAX_DAILY_OUTFLOW_USD, MAX_OUTFLOW_USD, TOKEN_DECIMALS } from "@/lib/cherry";
 import { rhiveMint, rhiveToBaseUnits } from "@/lib/rhive";
+import { rpcFetch, rpcUrl } from "@/lib/solana-rpc";
+
+export { rpcUrl };
 
 const MIN_TREASURY_SOL_LAMPORTS = 10_000_000;
 const MEMO_PROGRAM = new PublicKey("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr");
 
-export function rpcUrl(): string {
-  return process.env.SOLANA_RPC_URL?.trim() || "https://api.mainnet-beta.solana.com";
-}
-
 export function connection(): Connection {
-  return new Connection(rpcUrl(), "confirmed");
+  return new Connection(rpcUrl(), { commitment: "confirmed", fetch: rpcFetch });
 }
 
 export function treasuryKeypair(): Keypair | null {
@@ -112,7 +111,12 @@ export async function assertTreasuryCanSettle(neededRhive: number): Promise<stri
   const treasury = treasuryKeypair();
   if (!treasury) return "Paid duels are not open yet.";
   const conn = connection();
-  const lamports = await conn.getBalance(treasury.publicKey, "confirmed");
+  let lamports: number;
+  try {
+    lamports = await conn.getBalance(treasury.publicKey, "confirmed");
+  } catch {
+    return "The Solana network check failed. Try again shortly.";
+  }
   if (lamports < MIN_TREASURY_SOL_LAMPORTS) {
     return "The treasury wallet needs more SOL for network fees and token-account rent.";
   }
@@ -129,7 +133,12 @@ export async function ensureTreasuryReady(): Promise<string | null> {
   const treasury = treasuryKeypair();
   if (!treasury) return "Paid duels are not open yet. Practice and free duels still are.";
   const conn = connection();
-  const lamports = await conn.getBalance(treasury.publicKey, "confirmed");
+  let lamports: number;
+  try {
+    lamports = await conn.getBalance(treasury.publicKey, "confirmed");
+  } catch {
+    return "The Solana network check failed. Try again shortly.";
+  }
   if (lamports < MIN_TREASURY_SOL_LAMPORTS) {
     return "The treasury wallet needs more SOL for network fees and token-account rent.";
   }
@@ -139,6 +148,24 @@ export async function ensureTreasuryReady(): Promise<string | null> {
     return "The treasury $RHIVE account could not be opened. Add SOL for rent and try again.";
   }
   return null;
+}
+
+export async function walletRhiveBalance(owner: string): Promise<{ lamports: number; tokenAmount: string }> {
+  const payer = new PublicKey(owner);
+  const mint = new PublicKey(rhiveMint());
+  const source = getAssociatedTokenAddressSync(mint, payer);
+  const conn = connection();
+  const lamports = await conn.getBalance(payer, "confirmed");
+  try {
+    const token = await conn.getTokenAccountBalance(source, "confirmed");
+    return { lamports, tokenAmount: token.value.amount };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "";
+    if (/could not find account|Invalid param/i.test(message)) {
+      return { lamports, tokenAmount: "0" };
+    }
+    throw error;
+  }
 }
 
 function tokenAmount(

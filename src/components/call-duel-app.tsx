@@ -464,13 +464,10 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
       const source = getAssociatedTokenAddressSync(mint, payer);
       const destination = getAssociatedTokenAddressSync(mint, treasuryOwner);
       const feeMessage = `You need ${rhive(pay.amountRhive)} and a small amount of SOL for the network fee.`;
-      const [sourceInfo, lamports] = await Promise.all([
-        connection.getAccountInfo(source),
-        connection.getBalance(payer),
-      ]);
-      if (!sourceInfo || lamports < 10_000) throw new Error(feeMessage);
-      const tokenBalance = await connection.getTokenAccountBalance(source).catch(() => null);
-      if (!tokenBalance || BigInt(tokenBalance.value.amount) < BigInt(pay.baseUnits)) throw new Error(feeMessage);
+      const balance = await api<{ lamports: number; tokenAmount: string }>("/api/wallet-balance");
+      if (balance.lamports < 10_000 || BigInt(balance.tokenAmount) < BigInt(pay.baseUnits)) {
+        throw new Error(feeMessage);
+      }
       const build = () => {
         const ix = withAppReference(
           createTransferCheckedInstruction(
