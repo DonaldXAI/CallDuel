@@ -93,6 +93,7 @@ export type PlayView = {
   durationMs?: number;
   obstacles?: LaneObstacle[];
   hit?: boolean;
+  go?: boolean;
 };
 
 function playColumn(duel: DuelRow, userKey: string): "creator_play" | "opponent_play" | null {
@@ -122,17 +123,19 @@ async function savePlay(duel: DuelRow, userKey: string, previous: string | null,
 }
 
 function reactionView(seed: string, state: ReactionState, done = false, score: number | null = null): PlayView {
+  void seed;
   return {
     gameType: "reaction",
     seed: "",
     round: state.round,
-    delayMs: Math.max(0, state.goAt - Date.now()),
+    delayMs: 0,
     targetMs: 0,
     next: 0,
     grid: [],
     scores: state.scores,
     done,
     score,
+    go: !done && Date.now() >= state.goAt,
   };
 }
 
@@ -428,8 +431,7 @@ function resolveLane(seed: string, state: LaneState, elapsed: number, force = fa
   while (next.resolved < obstacles.length && next.shields > 0) {
     const obstacle = obstacles[next.resolved];
     if (!obstacle || obstacle.at > readyUntil || obstacle.at > LANE_MS) break;
-    const judgedAt = obstacle.at + LANE_GRACE_MS;
-    const collided = laneAt(next, judgedAt) === obstacle.lane;
+    const collided = laneAt(next, obstacle.at) === obstacle.lane;
     next = {
       ...next,
       resolved: next.resolved + 1,
@@ -687,7 +689,18 @@ async function playLane(duel: DuelRow, user: SessionUser, previous: string, acti
   return { play: laneView(duel, user.userKey, resolved.state, false, null, resolved.hit), hit: resolved.hit };
 }
 
+async function waitForReaction(duel: DuelRow, user: SessionUser, previous: string) {
+  const state = JSON.parse(previous) as ReactionState;
+  const wait = Math.min(4_000, Math.max(0, state.goAt - Date.now()));
+  if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+  const fresh = await getDuel(duel.id);
+  const raw = fresh ? readPlay(fresh, user.userKey) : null;
+  const current = raw ? JSON.parse(raw) as ReactionState : state;
+  return { play: reactionView(duel.seed, current) };
+}
+
 async function playReaction(duel: DuelRow, user: SessionUser, previous: string, action?: string) {
+  if (action === "ready") return waitForReaction(duel, user, previous);
   if (action !== "tap") return { error: "Tap when the target appears." };
   const state = JSON.parse(previous) as ReactionState;
   if (state.scores.length >= REACTION_ROUNDS) return { error: "The reaction time is not plausible." };

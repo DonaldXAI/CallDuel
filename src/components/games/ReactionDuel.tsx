@@ -5,9 +5,9 @@ import { api } from "@/lib/api-client";
 
 type PlayView = {
   round: number;
-  delayMs: number;
   scores: number[];
   done: boolean;
+  go?: boolean;
 };
 
 type DuelDone = { id: string };
@@ -27,36 +27,58 @@ export function ReactionDuel({
   const [flash, setFlash] = useState(false);
   const [note, setNote] = useState("Wait for the lime target.");
   const busy = useRef(false);
+  const waitGen = useRef(0);
   const onErrorRef = useRef(onError);
 
   useEffect(() => {
     onErrorRef.current = onError;
   }, [onError]);
 
+  async function waitForGo() {
+    const mine = ++waitGen.current;
+    setFlash(false);
+    try {
+      while (mine === waitGen.current) {
+        const body = await api<{ play: PlayView }>(`/api/duels/${duelId}/play`, {
+          method: "POST",
+          body: JSON.stringify({ action: "ready" }),
+        });
+        if (mine !== waitGen.current) return;
+        setPlay(body.play);
+        if (body.play.go) {
+          setFlash(true);
+          return;
+        }
+      }
+    } catch (error) {
+      if (mine === waitGen.current) {
+        onErrorRef.current(error instanceof Error ? error.message : "Could not load the target");
+      }
+    }
+  }
+
   useEffect(() => {
     let cancelled = false;
-    let timer = 0;
     api<{ play: PlayView }>(`/api/duels/${duelId}/start`, { method: "POST", body: JSON.stringify({}) })
       .then((body) => {
         if (cancelled) return;
         setPlay(body.play);
-        setFlash(false);
-        timer = window.setTimeout(() => {
-          if (!cancelled) setFlash(true);
-        }, body.play.delayMs);
+        if (body.play.go) setFlash(true);
+        else void waitForGo();
       })
       .catch((error: unknown) => {
         if (!cancelled) onErrorRef.current(error instanceof Error ? error.message : "Could not start the run");
       });
     return () => {
       cancelled = true;
-      window.clearTimeout(timer);
+      waitGen.current += 1;
     };
   }, [duelId]);
 
   async function tap() {
     if (!play || busy.current || play.done) return;
     busy.current = true;
+    waitGen.current += 1;
     try {
       const body = await api<{ play: PlayView; falseStart?: boolean; duel: DuelDone | null }>(`/api/duels/${duelId}/play`, {
         method: "POST",
@@ -69,7 +91,8 @@ export function ReactionDuel({
       setPlay(body.play);
       setFlash(false);
       setNote(body.falseStart ? "Too soon. +500 ms." : "Wait for the lime target.");
-      window.setTimeout(() => setFlash(true), body.play.delayMs);
+      if (body.play.go) setFlash(true);
+      else void waitForGo();
     } catch (error) {
       onError(error instanceof Error ? error.message : "Could not save the tap");
     } finally {

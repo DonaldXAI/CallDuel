@@ -110,7 +110,7 @@ export function LaneDodger({
   useEffect(() => {
     const timer = window.setInterval(() => {
       if (pendingLane.current === null) void flush();
-    }, 450);
+    }, 200);
     return () => window.clearInterval(timer);
     // The dodge loop talks to the server through refs so the interval stays stable.
     // eslint-disable-next-line react-hooks/exhaustive-deps

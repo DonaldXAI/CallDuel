@@ -171,7 +171,7 @@ export const MIN_MATH_MS = 3_000;
 export const MIN_MEMORY_MS = 5_200;
 export const MIN_ODD_MS = 3_600;
 export const MIN_SEQUENCE_MS = 8_000;
-export const LANE_GRACE_MS = 80;
+export const LANE_GRACE_MS = 0;
 export const REACTION_MIN_MS = 90;
 export const REACTION_FAST_ROUNDS = 4;
 
