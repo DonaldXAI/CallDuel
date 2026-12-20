@@ -511,7 +511,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
   }
 
   function openGroup() {
-    const url = groupUrl || "https://t.me/CallDuelBot?startgroup=play";
+    const url = groupUrl || "https://t.me/+vwCr6Fpyous4ZGI8";
     if (inTelegram) telegramApp()?.openTelegramLink(url);
     else window.open(url, "_blank", "noopener,noreferrer");
   }

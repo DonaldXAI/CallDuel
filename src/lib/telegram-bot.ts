@@ -5,7 +5,7 @@ import { TELEGRAM_APP_URL } from "@/lib/telegram-app";
 const MINI_APP_URL = "https://callduel1.vercel.app";
 const WEBHOOK_URL = `${MINI_APP_URL}/api/telegram/webhook`;
 const FIND_APP_URL = `${MINI_APP_URL}/?tgWebAppStartParam=find`;
-const GROUP_FALLBACK_URL = "https://t.me/CallDuelBot?startgroup=play";
+const GROUP_URL = "https://t.me/+vwCr6Fpyous4ZGI8";
 
 const botCache = globalThis as unknown as { telegramBotReady?: Promise<void> };
 
@@ -28,7 +28,7 @@ export function telegramWebhookSecretValid(header: string | null): boolean {
 }
 
 export function telegramGroupUrl(): string {
-  return process.env.TELEGRAM_GROUP_URL?.trim() || GROUP_FALLBACK_URL;
+  return process.env.TELEGRAM_GROUP_URL?.trim() || GROUP_URL;
 }
 
 async function telegramApi(method: string, body: Record<string, unknown>) {
