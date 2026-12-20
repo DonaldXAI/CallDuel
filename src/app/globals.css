@@ -116,11 +116,13 @@ html[data-cherry-theme="light"] {
     @apply font-sans;
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
-    overflow-y: auto;
+    height: 100%;
+    overflow: hidden;
   }
   body {
     @apply bg-background text-foreground font-sans;
-    overflow-x: hidden;
+    height: 100%;
+    overflow: hidden;
     overscroll-behavior-y: none;
     -webkit-tap-highlight-color: transparent;
     background-color: #07090d;
@@ -147,6 +149,12 @@ a,
 input,
 label {
   touch-action: manipulation;
+}
+
+.app-scroll {
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  overscroll-behavior: contain;
 }
 
 .font-display {

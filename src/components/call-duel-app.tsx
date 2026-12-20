@@ -53,6 +53,9 @@ type TelegramWebApp = {
   initDataUnsafe?: { start_param?: string };
   ready: () => void;
   expand: () => void;
+  disableVerticalSwipes?: () => void;
+  viewportStableHeight?: number;
+  onEvent?: (event: string, handler: () => void) => void;
   openTelegramLink: (url: string) => void;
   BackButton: { show: () => void; hide: () => void; onClick: (handler: () => void) => void; offClick: (handler: () => void) => void };
   contentSafeAreaInset?: { top: number; bottom: number; left: number; right: number };
@@ -317,6 +320,13 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
           const telegram = await waitForTelegramApp();
           telegram.ready();
           telegram.expand();
+          telegram.disableVerticalSwipes?.();
+          const applyViewport = () => {
+            const height = telegram.viewportStableHeight;
+            if (height && height > 0) document.documentElement.style.setProperty("--app-height", `${height}px`);
+          };
+          applyViewport();
+          telegram.onEvent?.("viewportChanged", applyViewport);
           setSessionToken(null);
           const response = await fetch("/api/telegram/auth", {
             method: "POST",
@@ -427,9 +437,9 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
   const pad = {
     paddingTop: telegramInset ? telegramInset.top + 12 : display.safeArea ? display.safeArea.top + 12 : undefined,
     paddingRight: telegramInset ? telegramInset.right + 16 : display.safeArea ? display.safeArea.right + 16 : undefined,
-    paddingBottom: (showNav ? 96 : 16) + insetBottom,
     paddingLeft: telegramInset ? telegramInset.left + 16 : display.safeArea ? display.safeArea.left + 16 : undefined,
   };
+  const scrollPad = { paddingBottom: (showNav ? 108 : 20) + insetBottom };
 
   async function startPractice() {
     setNotice(null);
@@ -728,7 +738,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
     }
   }
 
-  const safeClass = "mx-auto flex min-h-dvh w-full max-w-[430px] flex-col overflow-x-hidden overflow-y-auto px-3";
+  const safeClass = "mx-auto flex h-[var(--app-height,100dvh)] max-h-[var(--app-height,100dvh)] w-full max-w-[430px] flex-col overflow-hidden px-3";
   const liveCount = mine.filter((duel) => duel.status === "live" || duel.status === "open").length + open.length;
   const streakSource = active && (active.status === "done" || active.status === "payout_pending" || active.status === "paying" || active.status === "settling")
     ? mine.some((duel) => duel.id === active.id)
@@ -810,6 +820,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
       className={`${safeClass} pt-[max(8px,env(safe-area-inset-top))]`}
       style={pad}
     >
+      <div className="app-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain" style={scrollPad}>
       <header className="sticky top-0 z-30 -mx-3 mb-3 border-b border-white/8 bg-[#07090d]/88 px-3 py-2 backdrop-blur-md">
         <div className="flex items-center gap-2">
           {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -936,7 +947,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
       ) : screen === "profile" ? (
         <section className="rise glass flex flex-col gap-3 p-3">
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/callduel-logo.png" alt="CallDuel" width={168} height={168} className="mx-auto size-[168px]" loading="lazy" decoding="async" />
+          <img src="/callduel-logo.png" alt="CallDuel" width={120} height={120} className="mx-auto size-[120px]" loading="lazy" decoding="async" />
           <div className="flex items-center gap-3">
             <Avatar url={user.avatarUrl} name={user.displayName} tone="lime" />
             <div className="min-w-0">
@@ -1119,6 +1130,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
           )}
         </section>
       )}
+      </div>
 
       {user && active && (
         <WinOverlay
