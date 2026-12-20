@@ -64,9 +64,9 @@ export function stakeSymbol(asset: StakeAsset): string {
   return "$RHIVE";
 }
 
-export function telegramStakeBounds(asset: TelegramStakeAsset): { min: number; max: number; fallback: number } {
+export function telegramStakeBounds(asset: TelegramStakeAsset): { min: number; max: number | null; fallback: number } {
   if (asset === "usdc") return { min: 1, max: 10, fallback: 2 };
-  if (asset === "ton") return { min: 1, max: 100, fallback: 3 };
+  if (asset === "ton") return { min: 1, max: null, fallback: 3 };
   return { min: 0.01, max: 0.1, fallback: 0.02 };
 }
 
@@ -84,7 +84,12 @@ export function stakeAmountError(asset: StakeAsset, amount: number | null): stri
   if (asset === "rhive") return null;
   if (amount === null) return asset === "ton" ? "Enter a ranked entry in dollars." : `Enter a ranked entry in ${stakeSymbol(asset)}.`;
   const bounds = telegramStakeBounds(asset);
-  if (amount < bounds.min || amount > bounds.max) {
+  if (amount < bounds.min) {
+    return asset === "ton"
+      ? `Ranked entry must be at least ${formatStake(bounds.min, asset)}.`
+      : `Ranked entry must be between ${formatStake(bounds.min, asset)} and ${formatStake(bounds.max ?? bounds.min, asset)}.`;
+  }
+  if (bounds.max != null && amount > bounds.max) {
     return `Ranked entry must be between ${formatStake(bounds.min, asset)} and ${formatStake(bounds.max, asset)}.`;
   }
   return null;

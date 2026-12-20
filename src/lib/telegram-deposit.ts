@@ -3,7 +3,6 @@ import { Keypair } from "@solana/web3.js";
 import QRCode from "qrcode";
 import { sql } from "@/lib/db";
 import { duelStakeAsset, getDuel, joinDuel, markCreatorPaid, queueOrphanRefund, rankedEntry, type DuelRow } from "@/lib/duels";
-import { telegramDailyCapError } from "@/lib/ranked-pay";
 import { sessionSecret, type SessionUser } from "@/lib/session";
 import { treasuryAddress } from "@/lib/solana-server";
 import { recordSpend, signatureUsed } from "@/lib/spends";
@@ -309,11 +308,6 @@ export async function acceptCreatorDeposit(session: SessionUser, duel: DuelRow) 
   }
   const found = await takeDeposit(duel, "creator", session.userKey);
   if (!found) return { pending: true as const };
-  const dailyError = await telegramDailyCapError(found.payer, asset, rankedEntry(duel));
-  if (dailyError) {
-    await reclaimTelegramDeposit(duel, "creator", session.userKey);
-    return { error: dailyError, status: 409 as const };
-  }
   await recordSpend({
     signature: found.signature,
     userKey: session.userKey,
@@ -347,11 +341,6 @@ export async function acceptOpponentDeposit(session: SessionUser, duel: DuelRow,
   if (duel.creator_wallet && found.payer === duel.creator_wallet) {
     await reclaimTelegramDeposit(duel, "opponent", session.userKey);
     return { error: "The same wallet cannot play both sides of a duel. The deposit is being refunded.", status: 409 as const };
-  }
-  const dailyError = await telegramDailyCapError(found.payer, asset, rankedEntry(duel));
-  if (dailyError) {
-    await reclaimTelegramDeposit(duel, "opponent", session.userKey);
-    return { error: dailyError, status: 409 as const };
   }
   await recordSpend({
     signature: found.signature,

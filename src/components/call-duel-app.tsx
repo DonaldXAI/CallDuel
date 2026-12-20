@@ -296,7 +296,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
       api<{
         user: UserView;
         paidDuelsOpen: boolean;
-        ranked: { defaultEntry: number; minEntry: number; maxEntry: number };
+        ranked: { defaultEntry: number; minEntry: number; maxEntry: number | null };
         token: { mint: string; decimals: number };
         groupUrl?: string | null;
       }>("/api/me"),
@@ -309,7 +309,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
     setPlayers(waiting.players);
     setPaidOpen(me.paidDuelsOpen);
     setRankedMin(me.ranked.minEntry);
-    setRankedMax(me.ranked.maxEntry);
+    if (me.ranked.maxEntry != null) setRankedMax(me.ranked.maxEntry);
     setTokenMint(me.token.mint);
     setTokenDecimals(me.token.decimals);
     setEntryAmount((current) => (current === "1000" || current === "0.02" ? String(me.ranked.defaultEntry) : current));
@@ -532,8 +532,8 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
   function rankedAmountError(amount: number | null): string | null {
     if (inTelegram) {
       const bounds = telegramStakeBounds("ton");
-      if (amount === null || amount < bounds.min || amount > bounds.max) {
-        return `Ranked entry must be between ${formatStake(bounds.min, "ton")} and ${formatStake(bounds.max, "ton")}.`;
+      if (amount === null || amount < bounds.min) {
+        return `Ranked entry must be at least ${formatStake(bounds.min, "ton")}.`;
       }
       return null;
     }
@@ -1053,7 +1053,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
             <p className="num mt-1 break-all text-[11px] text-cyan">{inTelegram ? "Native TON" : tokenMint}</p>
             <p className="num mt-1 text-[11px] text-muted-foreground">{inTelegram ? "Entries shown in dollars" : `${tokenDecimals} decimals · Solana`}</p>
           </div>
-          <p className="text-sm text-muted-foreground">{inTelegram ? "Ranked limit: $1 to $100 per entry, and $5,000 per paying wallet per day." : copy.limits}</p>
+          <p className="text-sm text-muted-foreground">{inTelegram ? "Ranked entry starts at $1. There is no maximum and no daily cap on a paying wallet." : copy.limits}</p>
           <p className="text-sm text-muted-foreground">{inTelegram ? "Reports about this app are handled within 72 hours." : copy.reports}</p>
           {inTelegram ? (
             <p className="text-sm text-muted-foreground">Signed in with Telegram. Practice and free duels are open. Ranked entry is a TON deposit, shown in dollars such as $3 TON. The winner is paid back in TON, and a tie refunds both deposits.</p>

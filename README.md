@@ -27,7 +27,7 @@ env -u DATABASE_URL npm start -- -H 127.0.0.1 -p 43147
 - HTML responses send `Content-Security-Policy` with `frame-ancestors` for this origin, Cherry, and Telegram, and no `X-Frame-Options`.
 - Inside Cherry, the launch token is exchanged once at `POST /api/auth/cherry`. The backend verifies it with `verifyLaunchToken` and keys the account by `cherry_id ?? sub`.
 - The session token stays in memory and is sent as `Authorization: Bearer …`.
-- Every user payment is labeled, stays under the verified Cherry limits of $1,000 per transaction and $5,000 per wallet per day, and carries the app reference key.
+- Every user payment is labeled, stays under the verified Cherry limits of $1,000 per transaction and $5,000 per wallet per day, and carries the app reference key. When `RHIVE_EARNINGS_ADDRESS` is set, the 10% Cherry commission is sent to that Solana wallet after the winner is paid. Ties send no commission.
 
 ## Telegram
 
@@ -40,7 +40,7 @@ env -u DATABASE_URL npm start -- -H 127.0.0.1 -p 43147
 - The Telegram WebApp SDK loads in the browser only. Inside Telegram the app calls `ready()` and `expand()`, then `POST /api/telegram/auth` verifies `Telegram.WebApp.initData` with `TELEGRAM_BOT_TOKEN` and keys the account by `tg:<telegram user id>`. Each Telegram player gets their own signed-in screen.
 - A duel share opens `https://t.me/CallDuelBot/CallDuel?startapp=duel_<duel id>`. That start parameter opens the duel. Any other launch opens the lobby.
 - Ranked entry in Telegram is TON, shown in dollars such as `$3 TON`. Telegram Mini Apps that use a blockchain must use TON. Cherry ranked entry stays $RHIVE. Telegram players only see Telegram duels. Cherry players only see Cherry duels and the $RHIVE leaderboard. Telegram screens do not show a deposit address in the lobby.
-- Practice and free duels work from a Telegram sign-in. After a player starts or joins a ranked duel, CallDuel locks the TON amount for that dollar entry and shows that duel’s deposit address and QR code. The player sends that TON amount. The deposit is swept to the TON treasury, and the paying wallet receives the refund or the prize. The winner still receives the pot minus a 10% commission, and a tie still refunds both deposits. When `TON_EARNINGS_ADDRESS` is set, that commission is sent to the earnings wallet after the winner is paid. The treasury keeps the player deposits until that payout or refund. Telegram ranked entries are $1 to $100.
+- Practice and free duels work from a Telegram sign-in. After a player starts or joins a ranked duel, CallDuel locks the TON amount for that dollar entry and shows that duel’s deposit address and QR code. The player sends that TON amount. The deposit is swept to the TON treasury, and the paying wallet receives the refund or the prize. The winner still receives the pot minus a 10% commission, and a tie still refunds both deposits. When `TON_EARNINGS_ADDRESS` is set, that commission is sent to the earnings wallet after the winner is paid. The treasury keeps the player deposits until that payout or refund. Telegram ranked entries start at $1, with no maximum and no daily cap on a paying wallet.
 
 Set `TELEGRAM_BOT_TOKEN` on the Vercel project, then redeploy. Do not put the token in the client or in the repository.
 
@@ -53,6 +53,7 @@ Optional environment:
 | `SOLANA_RPC_URL` | RPC for payment checks and payouts. Defaults to mainnet, and retries that public endpoint if it returns 403. |
 | `NEXT_PUBLIC_SOLANA_RPC_URL` | Optional RPC for the wallet adapter. Ranked balance checks use the app server, not the browser. |
 | `DUEL_TREASURY_SECRET` | Base64 or JSON byte array of the operator keypair that receives Cherry ranked entries and pays Cherry winners. Cherry entries are $RHIVE. Keep SOL in this wallet for fees and rent. |
+| `RHIVE_EARNINGS_ADDRESS` | Optional Solana wallet that receives the 10% Cherry commission after a ranked duel has a winner. Use a wallet you control, different from the treasury. That wallet’s $RHIVE balance is the Cherry commission you can withdraw. Ties send no commission. |
 | `TON_TREASURY_MNEMONIC` | 24-word mnemonic for the TON wallet that receives Telegram ranked deposits and pays winners and refunds. Keep a little TON in this wallet for network fees. Do not withdraw player funds from this wallet. |
 | `TON_EARNINGS_ADDRESS` | Optional TON address that receives the 10% commission after a ranked duel has a winner. Use a wallet you control, different from the treasury. That wallet’s balance is the commission you can withdraw. Ties send no commission. |
 | `TONCENTER_API_KEY` | Optional TON Center API key for deposit checks and payouts. |

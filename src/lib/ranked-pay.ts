@@ -9,18 +9,11 @@ import {
   rankedAssetFor,
   stakeAmountError,
   stakeBaseUnits,
-  stakeDecimals,
   stakeMint,
   type StakeAsset,
 } from "@/lib/stake";
-import {
-  stakeUsdValue,
-  telegramAsset,
-  verifyTelegramEntryPayment,
-} from "@/lib/stake-server";
-import { telegramSpendsToday } from "@/lib/spends";
-import { MAX_DAILY_OUTFLOW_USD } from "@/lib/cherry";
-import { ensureTonTreasury, tonUsdPrice } from "@/lib/ton-server";
+import { telegramAsset, verifyTelegramEntryPayment } from "@/lib/stake-server";
+import { ensureTonTreasury, tonUsdPrice, usdToNano } from "@/lib/ton-server";
 
 export type RankedQuote = {
   asset: StakeAsset;
@@ -74,9 +67,12 @@ export async function quoteRankedEntry(input: {
   const amount = parseStakeAmount("ton", input.requestedAmount ?? null);
   const amountError = stakeAmountError("ton", amount);
   if (amountError || amount === null) return { error: amountError ?? "Enter a ranked entry.", status: 400 };
-  if (amount > 1000) return { error: "Ranked entry must be at most $1,000.", status: 409 };
   const price = await tonUsdPrice();
   if (price === null) return { error: "TON price is unavailable. Try a ranked duel again shortly.", status: 409 };
+  const nanoUnits = (amount / price) * 1_000_000_000;
+  if (!Number.isFinite(nanoUnits) || nanoUnits > Number.MAX_SAFE_INTEGER || usdToNano(amount, price) <= BigInt(0)) {
+    return { error: "That ranked entry is too large to lock in TON.", status: 409 };
+  }
   const treasuryError = await ensureTonTreasury();
   if (treasuryError) return { error: treasuryError, status: 409 };
 
@@ -88,24 +84,6 @@ export async function quoteRankedEntry(input: {
     baseUnits: stakeBaseUnits("ton", amount).toString(),
     label: `Enter ranked duel: pay ${formatStake(amount, "ton")}`,
   };
-}
-
-export async function telegramDailyCapError(wallet: string, asset: "sol" | "usdc" | "ton", amount: number): Promise<string | null> {
-  let spentUsd = 0;
-  for (const row of await telegramSpendsToday(wallet)) {
-    if (row.asset === "ton") {
-      spentUsd += Number(row.baseUnits) / 100;
-      continue;
-    }
-    const units = Number(row.baseUnits) / 10 ** stakeDecimals(row.asset);
-    const usd = await stakeUsdValue(row.asset, units);
-    if (typeof usd === "string") return usd;
-    spentUsd += usd;
-  }
-  const nextUsd = asset === "ton" ? amount : await stakeUsdValue(asset, amount);
-  if (typeof nextUsd === "string") return nextUsd;
-  if (spentUsd + nextUsd > MAX_DAILY_OUTFLOW_USD) return "This wallet is at today's entry cap. Try again tomorrow.";
-  return null;
 }
 
 export async function verifyRankedPayment(input: {

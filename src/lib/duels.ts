@@ -1,9 +1,11 @@
 import { randomBytes } from "node:crypto";
+import { PublicKey } from "@solana/web3.js";
 import { sql, withConnection } from "@/lib/db";
 import { COMMISSION_BPS, OPEN_DUEL_MS, TARGET_COUNT } from "@/lib/cherry";
 import { MAX_RUN_TAPS, MIN_HIT_GAP_MS, MIN_RUN_MS, POST_FETCH_MIN_MS, TARGETS_PER_WAVE, hitSlot, playerSeed, reactionFloorMs, reactionsLookAutomated, readWaveState, waveTargets } from "@/lib/game";
 import { compareGameScores, gameMeta, parseGameType, type GameType } from "@/lib/games";
-import { findTreasuryTransfer, sendRhiveFromTreasury, treasuryAddress } from "@/lib/solana-server";
+import { rhiveToBaseUnits } from "@/lib/rhive";
+import { findTreasuryTransfer, rhiveDecimals, sendRhiveFromTreasury, treasuryAddress } from "@/lib/solana-server";
 import { parseStakeAsset, playPlatform, samePlatform, winnerStake, type StakeAsset } from "@/lib/stake";
 import { findTelegramTreasuryTransfer, sendTelegramStakeFromTreasury, telegramAsset } from "@/lib/stake-server";
 import { findTonTransfer, sendTonFromTreasury, tonEarningsAddress, tonTreasuryAddress, tonTreasuryConfigured } from "@/lib/ton-server";
@@ -335,6 +337,43 @@ export async function queueOrphanRefund(input: {
   await refundOrphanPayments();
 }
 
+function rhiveEarningsAddress(): string | null {
+  const raw = process.env.RHIVE_EARNINGS_ADDRESS?.trim();
+  if (!raw) return null;
+  try {
+    return new PublicKey(raw).toBase58();
+  } catch {
+    return null;
+  }
+}
+
+function rhiveCommission(stake: number) {
+  return Math.round(stake * 2 * COMMISSION_BPS) / 10_000;
+}
+
+async function payRhiveCommission(duel: DuelRow) {
+  if (duelStakeAsset(duel) !== "rhive" || !duel.winner_key || !duel.payout_sig || duel.commission_sig) return;
+  const earnings = rhiveEarningsAddress();
+  const treasury = treasuryAddress();
+  if (!earnings || !treasury || earnings === treasury) return;
+  const commission = rhiveCommission(rankedEntry(duel));
+  if (commission <= 0) return;
+  const decimals = await rhiveDecimals();
+  const sig = await payFromTreasury({
+    to: earnings,
+    amountRhive: commission,
+    asset: "rhive",
+    notBefore: new Date(duel.created_at),
+    knownSig: duel.commission_sig,
+    memo: settlementMemo(duel.id, "commission"),
+  });
+  await sql(
+    `update duels set commission_sig = $2, commission_nano = $3, updated_at = now()
+      where id = $1 and commission_sig is null`,
+    [duel.id, sig, rhiveToBaseUnits(commission, decimals).toString()],
+  );
+}
+
 async function payTonCommission(duel: DuelRow) {
   if (duelStakeAsset(duel) !== "ton" || !duel.winner_key || duel.commission_sig) return;
   const earnings = tonEarningsAddress();
@@ -362,19 +401,28 @@ async function payTonCommission(duel: DuelRow) {
   );
 }
 
-async function payPendingTonCommissions() {
-  if (!tonEarningsAddress() || !tonTreasuryConfigured()) return;
+async function payPendingCommissions() {
+  const tonReady = Boolean(tonEarningsAddress() && tonTreasuryConfigured());
+  const rhiveReady = Boolean(rhiveEarningsAddress() && treasuryAddress());
+  if (!tonReady && !rhiveReady) return;
   const rows = await sql<DuelRow>(
     `select * from duels
-      where status = 'done' and stake_asset = 'ton' and winner_key is not null and commission_sig is null
+      where status = 'done' and winner_key is not null and payout_sig is not null and commission_sig is null
+        and (
+          ($1::boolean and stake_asset = 'ton')
+          or ($2::boolean and coalesce(stake_asset, 'rhive') = 'rhive')
+        )
       order by updated_at asc
       limit 10`,
+    [tonReady, rhiveReady],
   );
   for (const duel of rows) {
     try {
       await lockedPay(duel.id, async () => {
         const current = await getDuel(duel.id);
-        if (current) await payTonCommission(current);
+        if (!current) return;
+        if (duelStakeAsset(current) === "ton") await payTonCommission(current);
+        else await payRhiveCommission(current);
       });
     } catch {
       // The next read retries the commission transfer.
@@ -384,7 +432,7 @@ async function payPendingTonCommissions() {
 
 export async function expireStaleDuels() {
   await refundOrphanPayments();
-  await payPendingTonCommissions();
+  await payPendingCommissions();
   const { maintainTelegramDeposits } = await import("@/lib/telegram-deposit");
   await maintainTelegramDeposits();
   const unpaid = await sql<DuelRow>(
@@ -1124,6 +1172,7 @@ export async function settle(id: string) {
       if (paid) {
         try {
           await payTonCommission(paid);
+          await payRhiveCommission(paid);
         } catch {
           // The winner is paid. The commission transfer retries on the next read.
         }
