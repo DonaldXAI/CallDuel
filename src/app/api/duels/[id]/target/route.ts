@@ -11,7 +11,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const session = await readSession(request);
   if (!session) return Response.json({ error: "Sign in required" }, { status: 401 });
   const { id } = await context.params;
-  if (!(await takeLimit(`target:${session.userKey}:${id}`, 80, 3 * 60 * 1000))) {
+  if (!(await takeLimit(`target:${session.userKey}:${id}`, 180, 3 * 60 * 1000))) {
     return Response.json({ error: "Too many target requests for this run." }, { status: 429 });
   }
   const result = await claimTarget(id, session);
@@ -19,6 +19,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   return Response.json({
     waitMs: "waitMs" in result ? result.waitMs : 0,
     hits: "hits" in result ? result.hits : 0,
-    target: "target" in result ? result.target : null,
+    mask: "mask" in result ? result.mask : 0,
+    targets: "targets" in result ? result.targets : null,
   });
 }

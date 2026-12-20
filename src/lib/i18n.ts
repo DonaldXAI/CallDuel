@@ -90,7 +90,7 @@ const en: Copy = {
   age: "I am 18 or older",
   sign: "Ask wallet to sign",
   back: "Back",
-  hit: "Tap the lit target",
+  hit: "Tap all 3",
   reports: "Reports about this app are handled within 72 hours. Reach the developer from the app page in Cherry.",
   limits: "Verified limit: up to $1,000 per transaction and $5,000 per wallet per day. No token approvals.",
   token: "Primary token",

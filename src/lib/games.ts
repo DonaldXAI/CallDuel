@@ -28,7 +28,7 @@ export const GAMES: Record<GameType, GameMeta> = {
     id: "targets",
     label: "Target Duel",
     shortLabel: "Targets",
-    tagline: "Clear ten targets. The faster clean run wins.",
+    tagline: "Clear three targets at a time. Ten clean groups wins. A miss resets to 0.",
     scoreLabel: "ms",
     lowerIsBetter: true,
     enabled: true,

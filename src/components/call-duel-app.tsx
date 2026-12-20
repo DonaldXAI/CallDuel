@@ -1257,7 +1257,9 @@ function PlayRun({
   onLeave: () => void;
 }) {
   const [index, setIndex] = useState(0);
-  const [target, setTarget] = useState<{ x: number; y: number } | null>(null);
+  const [mask, setMask] = useState(0);
+  const [targets, setTargets] = useState<{ x: number; y: number }[] | null>(null);
+  const [missed, setMissed] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const started = useRef<number | null>(null);
   const board = useRef<HTMLDivElement>(null);
@@ -1276,12 +1278,12 @@ function PlayRun({
     const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
     async function claim() {
       for (let attempt = 0; attempt < 12; attempt += 1) {
-        const body = await api<{ waitMs: number; hits: number; target: { x: number; y: number } | null }>(`/api/duels/${duel.id}/target`, {
+        const body = await api<{ waitMs: number; hits: number; mask: number; targets: { x: number; y: number }[] | null }>(`/api/duels/${duel.id}/target`, {
           method: "POST",
           body: JSON.stringify({}),
         });
         if (cancelled) return null;
-        if (body.target) return body;
+        if (body.targets) return body;
         await sleep(Math.max(30, body.waitMs || 30));
       }
       throw new Error("The next target did not load.");
@@ -1295,7 +1297,8 @@ function PlayRun({
         const claimed = await claim();
         if (cancelled || !claimed) return;
         setIndex(claimed.hits ?? body.hits ?? 0);
-        setTarget(claimed.target);
+        setMask(claimed.mask ?? 0);
+        setTargets(claimed.targets);
         setReady(true);
       })
       .catch((error: unknown) => {
@@ -1311,7 +1314,7 @@ function PlayRun({
   }, [duel.id]);
 
   async function onPointer(event: React.PointerEvent<HTMLDivElement>) {
-    if (!ready || !target || busy.current || started.current === null) return;
+    if (!ready || !targets || busy.current || started.current === null) return;
     const rect = board.current?.getBoundingClientRect();
     if (!rect) return;
     const x = ((event.clientX - rect.left) / rect.width) * 100;
@@ -1321,9 +1324,11 @@ function PlayRun({
       const body = await api<{
         ignored?: boolean;
         hit?: boolean;
+        miss?: boolean;
         hits: number;
+        mask?: number;
         waitMs?: number;
-        target: { x: number; y: number } | null;
+        targets: { x: number; y: number }[] | null;
         done?: boolean;
         duel: DuelView | null;
       }>(`/api/duels/${duel.id}/hit`, {
@@ -1331,35 +1336,41 @@ function PlayRun({
         body: JSON.stringify({ x, y }),
       });
       if (body.ignored) return;
-      if (body.hit === false) return;
       setIndex(body.hits);
+      setMask(body.mask ?? 0);
+      if (body.miss) {
+        setMissed(true);
+        window.setTimeout(() => setMissed(false), 280);
+      }
       if (body.done && body.duel) {
-        setTarget(null);
+        setTargets(null);
         await onDone(body.duel);
         return;
       }
-      if (body.target) {
-        setTarget(body.target);
+      if (body.targets) {
+        setTargets(body.targets);
         return;
       }
-      setTarget(null);
+      setTargets(null);
       if (body.waitMs) await new Promise((resolve) => window.setTimeout(resolve, body.waitMs));
-      const claimed = await api<{ target: { x: number; y: number } | null; waitMs: number; hits: number }>(`/api/duels/${duel.id}/target`, {
+      const claimed = await api<{ targets: { x: number; y: number }[] | null; waitMs: number; hits: number; mask: number }>(`/api/duels/${duel.id}/target`, {
         method: "POST",
         body: JSON.stringify({}),
       });
-      if (claimed.target) {
+      if (claimed.targets) {
         setIndex(claimed.hits);
-        setTarget(claimed.target);
+        setMask(claimed.mask ?? 0);
+        setTargets(claimed.targets);
         return;
       }
       if (claimed.waitMs > 0) await new Promise((resolve) => window.setTimeout(resolve, claimed.waitMs));
-      const again = await api<{ target: { x: number; y: number } | null; hits: number }>(`/api/duels/${duel.id}/target`, {
+      const again = await api<{ targets: { x: number; y: number }[] | null; hits: number; mask: number }>(`/api/duels/${duel.id}/target`, {
         method: "POST",
         body: JSON.stringify({}),
       });
       setIndex(again.hits);
-      setTarget(again.target);
+      setMask(again.mask ?? 0);
+      setTargets(again.targets);
     } catch (error) {
       onError(error instanceof Error ? error.message : "Could not save the run");
     } finally {
@@ -1373,7 +1384,7 @@ function PlayRun({
       <Scoreboard duel={{ ...duel, yourHits: index }} copy={copy} youLead={lead} />
       <p className={`num text-center text-4xl font-bold ${clockClass}`}>{ready ? formatRunClock(remaining) : "Starting…"}</p>
       <div className="flex items-center justify-between gap-2">
-        <p className="text-[11px] tracking-wide text-muted-foreground">{copy.hit} · <span className="num">{index}/10</span></p>
+        <p className="text-[11px] tracking-wide text-muted-foreground">{missed ? "Miss · back to 0/10" : <>Tap all 3 · <span className="num">{index}/10</span></>}</p>
         <button type="button" className="min-h-11 px-2 text-sm font-bold text-cyan" onClick={onLeave}>{copy.back}</button>
       </div>
       <div
@@ -1381,12 +1392,15 @@ function PlayRun({
         onPointerDown={(event) => void onPointer(event)}
         className="relative min-h-[min(420px,52dvh)] flex-1 touch-none overflow-hidden border border-white/8 bg-[#0b0f17]"
       >
-        {target && (
-          <span
-            className="absolute size-11 -translate-x-1/2 -translate-y-1/2 rounded-full bg-lime shadow-[0_0_16px_rgb(163_255_18_/_55%)]"
-            style={{ left: `${target.x}%`, top: `${target.y}%` }}
-          />
-        )}
+        {(targets ?? []).map((target, slot) => (
+          (mask & (1 << slot)) === 0 ? (
+            <span
+              key={`${target.x}-${target.y}-${slot}`}
+              className="absolute size-11 -translate-x-1/2 -translate-y-1/2 rounded-full bg-lime shadow-[0_0_16px_rgb(163_255_18_/_55%)]"
+              style={{ left: `${target.x}%`, top: `${target.y}%` }}
+            />
+          ) : null
+        ))}
       </div>
     </section>
   );

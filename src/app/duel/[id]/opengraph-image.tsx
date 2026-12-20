@@ -21,7 +21,7 @@ export default async function OpenGraphImage({ params }: { params: Promise<{ id:
   const title = finished ? "CallDuel result" : "CallDuel challenge";
   const line = finished
     ? `${duel?.creator_ms ?? "—"} ms vs ${duel?.opponent_ms ?? "—"} ms`
-    : `${hideName ? "Ranked rival" : creator} · ${kind} · 10 targets`;
+    : `${hideName ? "Ranked rival" : creator} · ${kind} · 10 groups`;
 
   return new ImageResponse(
     (

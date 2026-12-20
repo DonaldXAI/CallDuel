@@ -17,7 +17,7 @@ const jetbrains = JetBrains_Mono({
 
 export const metadata: Metadata = {
   title: "CallDuel",
-  description: "A skill duel: clear the same ten targets faster than your rival.",
+  description: "A skill duel: clear three targets at a time, faster than your rival.",
   icons: {
     icon: "/callduel-mark.png",
     apple: "/callduel-mark.png",

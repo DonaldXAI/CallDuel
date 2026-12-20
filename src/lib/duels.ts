@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { sql, withConnection } from "@/lib/db";
-import { COMMISSION_BPS, MISS_PENALTY_MS, OPEN_DUEL_MS, TARGET_COUNT } from "@/lib/cherry";
-import { MAX_RUN_TAPS, MIN_HIT_GAP_MS, MIN_RUN_MS, POST_FETCH_MIN_MS, playerSeed, reactionFloorMs, reactionsLookAutomated, targetHit, targetsForSeed } from "@/lib/game";
+import { COMMISSION_BPS, OPEN_DUEL_MS, TARGET_COUNT } from "@/lib/cherry";
+import { MAX_RUN_TAPS, MIN_HIT_GAP_MS, MIN_RUN_MS, POST_FETCH_MIN_MS, TARGETS_PER_WAVE, hitSlot, playerSeed, reactionFloorMs, reactionsLookAutomated, readWaveState, waveTargets } from "@/lib/game";
 import { compareGameScores, gameMeta, parseGameType, type GameType } from "@/lib/games";
 import { findTreasuryTransfer, sendRhiveFromTreasury, treasuryAddress } from "@/lib/solana-server";
 import type { SessionUser } from "@/lib/session";
@@ -661,13 +661,14 @@ export async function claimTarget(id: string, user: SessionUser) {
   const visibleFor = shown ? Date.now() - new Date(shown).getTime() : 0;
   const seed = runSeed(duel, user.userKey);
   const floor = reactionFloorMs(seed, hits);
-  if (visibleFor < floor) return { waitMs: floor - visibleFor, hits, target: null };
+  const state = readWaveState(creator ? duel.creator_play : duel.opponent_play);
+  if (visibleFor < floor) return { waitMs: floor - visibleFor, hits, mask: state.mask, targets: null };
   const column = creator ? "creator_fetched_at" : "opponent_fetched_at";
   await sql(
     `update duels set ${column} = coalesce(${column}, now()), updated_at = now() where id = $1`,
     [id],
   );
-  return { waitMs: 0, hits, target: targetsForSeed(seed)[hits] ?? null };
+  return { waitMs: 0, hits, mask: state.mask, targets: waveTargets(seed, state.wave) };
 }
 
 export async function recordHit(id: string, user: SessionUser, x: number, y: number) {
@@ -703,9 +704,18 @@ export async function recordHit(id: string, user: SessionUser, x: number, y: num
   if (visibleFor < reactionFloorMs(seed, hits)) {
     return { ignored: true, hits, misses, target: null };
   }
-  const scoredHit = targetHit(seed, hits, x, y);
-  const nextHits = scoredHit ? hits + 1 : hits;
+  const playColumn = creator ? "creator_play" : "opponent_play";
+  const previousPlay = creator ? duel.creator_play : duel.opponent_play;
+  const state = readWaveState(previousPlay);
+  const slot = hitSlot(seed, state.wave, state.mask, x, y);
+  const scoredHit = slot >= 0;
+  const nextMask = scoredHit ? state.mask | (1 << slot) : 0;
+  const waveCleared = scoredHit && nextMask === (1 << TARGETS_PER_WAVE) - 1;
+  const nextHits = !scoredHit ? 0 : waveCleared ? hits + 1 : hits;
   const nextMisses = scoredHit ? misses : misses + 1;
+  const nextState = !scoredHit || waveCleared ? { wave: state.wave + 1, mask: 0 } : { wave: state.wave, mask: nextMask };
+  const nextPlay = JSON.stringify(nextState);
+  const waveChanged = !scoredHit || waveCleared;
   const hitColumn = creator ? "creator_hits" : "opponent_hits";
   const missColumn = creator ? "creator_misses" : "opponent_misses";
   const tapColumn = creator ? "creator_taps" : "opponent_taps";
@@ -715,15 +725,17 @@ export async function recordHit(id: string, user: SessionUser, x: number, y: num
         set ${hitColumn} = $2,
             ${missColumn} = $3,
             ${tapColumn} = ${tapColumn} + 1,
+            ${playColumn} = $7,
             ${lastColumn} = case when $4 then now() else ${lastColumn} end,
-            ${creator ? "creator_target_at" : "opponent_target_at"} = case when $4 then now() else ${creator ? "creator_target_at" : "opponent_target_at"} end,
-            ${creator ? "creator_fetched_at" : "opponent_fetched_at"} = case when $4 then null else ${creator ? "creator_fetched_at" : "opponent_fetched_at"} end,
+            ${creator ? "creator_target_at" : "opponent_target_at"} = case when $8 then now() else ${creator ? "creator_target_at" : "opponent_target_at"} end,
+            ${creator ? "creator_fetched_at" : "opponent_fetched_at"} = case when $8 then null else ${creator ? "creator_fetched_at" : "opponent_fetched_at"} end,
             updated_at = now()
       where id = $1
         and ${hitColumn} is not distinct from $5
         and ${tapColumn} = $6
+        and ${playColumn} is not distinct from $9
       returning *`,
-    [id, nextHits, nextMisses, scoredHit, creator ? duel.creator_hits : duel.opponent_hits, taps],
+    [id, nextHits, nextMisses, scoredHit, creator ? duel.creator_hits : duel.opponent_hits, taps, nextPlay, waveChanged, previousPlay],
   );
   if (!saved[0]) return { error: "That tap arrived out of order. Try the target again." };
   if (scoredHit) {
@@ -731,17 +743,18 @@ export async function recordHit(id: string, user: SessionUser, x: number, y: num
       `insert into duel_reactions (duel_id, user_key, hit_index, reaction_ms)
        values ($1, $2, $3, $4)
        on conflict (duel_id, user_key, hit_index) do nothing`,
-      [id, user.userKey, hits, Math.round(reactionMs)],
+      [id, user.userKey, state.wave * TARGETS_PER_WAVE + slot, Math.round(reactionMs)],
     );
   }
   if (nextHits < TARGET_COUNT) {
-    const waitMs = scoredHit ? reactionFloorMs(seed, nextHits) : 0;
     return {
       hit: scoredHit,
+      miss: !scoredHit,
       hits: nextHits,
+      mask: nextState.mask,
       misses: nextMisses,
-      waitMs,
-      target: null,
+      waitMs: waveChanged ? reactionFloorMs(seed, nextHits) : 0,
+      targets: waveChanged ? null : waveTargets(seed, nextState.wave),
       done: false,
     };
   }
@@ -752,11 +765,11 @@ export async function recordHit(id: string, user: SessionUser, x: number, y: num
   if (duel.status !== "practice" && reactionsLookAutomated(samples.map((row) => Number(row.reaction_ms)))) {
     return { error: "This run did not look like a live tap sequence." };
   }
-  const ms = Math.round(elapsed + nextMisses * MISS_PENALTY_MS);
+  const ms = Math.round(elapsed);
   if (ms < MIN_RUN_MS) return { error: "The run finished faster than the server timing allows." };
   const finished = await submitScore(id, user, ms);
   if ("error" in finished && finished.error) return { error: finished.error };
-  return { hit: true, hits: nextHits, misses: nextMisses, target: null, done: true, ms, duel: finished.duel };
+  return { hit: true, miss: false, hits: nextHits, mask: 7, misses: nextMisses, targets: null, done: true, ms, duel: finished.duel };
 }
 
 export function serverElapsedMs(duel: DuelRow, userKey: string): number | null {
