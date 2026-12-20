@@ -1,6 +1,6 @@
 import { Address, beginCell, internal, SendMode, toNano } from "@ton/core";
 import { keyPairFromSeed, mnemonicNew, mnemonicToPrivateKey } from "@ton/crypto";
-import { TonClient, WalletContractV4 } from "@ton/ton";
+import { TonClient, WalletContractV4, WalletContractV5R1 } from "@ton/ton";
 
 const FEE_RESERVE = toNano("0.05");
 const priceCache = globalThis as unknown as { tonUsd?: { price: number; at: number } };
@@ -37,13 +37,21 @@ export function tonWallet(publicKey: Buffer) {
   return WalletContractV4.create({ workchain: 0, publicKey });
 }
 
+export function tonTreasuryWallet(publicKey: Buffer) {
+  return WalletContractV5R1.create({ publicKey });
+}
+
+function walletAddress(wallet: { address: Address }) {
+  return wallet.address.toString({ bounceable: false, urlSafe: true });
+}
+
 export function tonAddress(publicKey: Buffer): string {
-  return tonWallet(publicKey).address.toString({ bounceable: false, urlSafe: true });
+  return walletAddress(tonWallet(publicKey));
 }
 
 export async function tonTreasuryAddress(): Promise<string | null> {
   const key = await tonTreasuryKey();
-  return key ? tonAddress(key.publicKey) : null;
+  return key ? walletAddress(tonTreasuryWallet(key.publicKey)) : null;
 }
 
 export function tonEarningsAddress(): string | null {
@@ -135,9 +143,16 @@ export async function readTonDeposit(address: string, expectedNano: bigint, notB
   return null;
 }
 
-async function sendFromKey(key: TonKey, to: string, nano: bigint, comment: string, reserve: bigint): Promise<string | null> {
+async function sendFromKey(
+  key: TonKey,
+  to: string,
+  nano: bigint,
+  comment: string,
+  reserve: bigint,
+  contract: ReturnType<typeof tonWallet> | ReturnType<typeof tonTreasuryWallet> = tonWallet(key.publicKey),
+): Promise<string | null> {
   const api = client();
-  const wallet = api.open(tonWallet(key.publicKey));
+  const wallet = api.open(contract);
   const balance = await api.getBalance(wallet.address);
   if (balance <= reserve) return null;
   const send = nano > BigInt(0) ? nano : balance - reserve;
@@ -184,7 +199,7 @@ export async function refundTonDeposit(secretKey: Uint8Array, payer: string, nan
 export async function sendTonFromTreasury(to: string, nano: bigint, comment: string): Promise<string> {
   const key = await tonTreasuryKey();
   if (!key) throw new Error("TON treasury is not configured.");
-  const signature = await sendFromKey(key, to, nano, comment, FEE_RESERVE);
+  const signature = await sendFromKey(key, to, nano, comment, FEE_RESERVE, tonTreasuryWallet(key.publicKey));
   if (!signature) throw new Error("The TON treasury needs more TON to pay this duel.");
   return signature;
 }
