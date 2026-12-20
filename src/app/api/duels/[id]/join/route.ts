@@ -4,7 +4,9 @@ import { ageAttested, hashNetwork } from "@/lib/session";
 import { quoteRankedEntry, verifyRankedPayment } from "@/lib/ranked-pay";
 import { readSession } from "@/lib/session";
 import { recordSpend, signatureUsed, spendOwner } from "@/lib/spends";
-import { formatStake } from "@/lib/stake";
+import { formatStake, isTelegramUser } from "@/lib/stake";
+import { acceptOpponentDeposit } from "@/lib/telegram-deposit";
+import { takeLimit } from "@/lib/limits";
 import { sql } from "@/lib/db";
 
 async function orphanQueued(signature: string) {
@@ -37,6 +39,15 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     if (session.guest) return Response.json({ error: "Paid duels need a signed-in wallet." }, { status: 403 });
     if (!body.ageConfirmed || !ageAttested(session)) {
       return Response.json({ error: "Confirm you are 18 or older before a paid duel." }, { status: 403 });
+    }
+    if (isTelegramUser(session.userKey)) {
+      if (!(await takeLimit(`sol-deposit:${session.userKey}`, 400, 10 * 60 * 1000))) {
+        return Response.json({ error: "Too many deposit checks. Try again shortly." }, { status: 429 });
+      }
+      const accepted = await acceptOpponentDeposit(session, duel, await hashNetwork(requestAddress(request)));
+      if ("pending" in accepted) return Response.json({ pending: true });
+      if ("error" in accepted) return Response.json({ error: accepted.error }, { status: accepted.status });
+      return Response.json({ duel: accepted.duel ? await duelCard(accepted.duel, session.userKey) : null });
     }
     if (!body.signature) return Response.json({ error: "Missing payment signature" }, { status: 400 });
     const payer = session.paymentWallet ?? session.wallet;

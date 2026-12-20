@@ -34,7 +34,7 @@ export type RankedQuote = {
 
 export async function quoteRankedEntry(input: {
   userKey: string;
-  wallet: string;
+  wallet: string | null;
   requestedAsset: unknown;
   requestedAmount: unknown;
 }): Promise<RankedQuote | { error: string; status: number }> {
@@ -42,6 +42,7 @@ export async function quoteRankedEntry(input: {
   if (typeof asset !== "string") return { error: asset.error, status: 403 };
 
   if (asset === "rhive") {
+    if (!input.wallet) return { error: "Ranked duels need a connected wallet.", status: 403 };
     const amount = parseEntryAmount(input.requestedAmount ?? rankedEntryDefault()) ?? 0;
     const amountError = entryAmountError(amount || null);
     if (amountError) return { error: amountError, status: 400 };
@@ -70,7 +71,7 @@ export async function quoteRankedEntry(input: {
   }
 
   const telegram = telegramAsset(asset);
-  if (!telegram) return { error: "Choose SOL or USDC.", status: 400 };
+  if (!telegram) return { error: "Ranked duels use SOL.", status: 400 };
   const amount = parseStakeAmount(telegram, input.requestedAmount ?? null);
   const amountError = stakeAmountError(telegram, amount);
   if (amountError || amount === null) return { error: amountError ?? "Enter a ranked entry.", status: 400 };
@@ -78,18 +79,9 @@ export async function quoteRankedEntry(input: {
   if (limitError) return { error: limitError, status: 409 };
   const treasuryError = await ensureTelegramTreasury(telegram);
   if (treasuryError) return { error: treasuryError, status: 409 };
-
-  let spentUsd = 0;
-  for (const row of await telegramSpendsToday(input.wallet)) {
-    const units = Number(row.baseUnits) / 10 ** stakeDecimals(row.asset);
-    const usd = await stakeUsdValue(row.asset, units);
-    if (typeof usd === "string") return { error: usd, status: 409 };
-    spentUsd += usd;
-  }
-  const nextUsd = await stakeUsdValue(telegram, amount);
-  if (typeof nextUsd === "string") return { error: nextUsd, status: 409 };
-  if (spentUsd + nextUsd > MAX_DAILY_OUTFLOW_USD) {
-    return { error: "This wallet is at today's entry cap. Try again tomorrow.", status: 409 };
+  if (input.wallet) {
+    const dailyError = await telegramDailyCapError(input.wallet, telegram, amount);
+    if (dailyError) return { error: dailyError, status: 409 };
   }
 
   return {
@@ -102,6 +94,20 @@ export async function quoteRankedEntry(input: {
   };
 }
 
+export async function telegramDailyCapError(wallet: string, asset: "sol" | "usdc", amount: number): Promise<string | null> {
+  let spentUsd = 0;
+  for (const row of await telegramSpendsToday(wallet)) {
+    const units = Number(row.baseUnits) / 10 ** stakeDecimals(row.asset);
+    const usd = await stakeUsdValue(row.asset, units);
+    if (typeof usd === "string") return usd;
+    spentUsd += usd;
+  }
+  const nextUsd = await stakeUsdValue(asset, amount);
+  if (typeof nextUsd === "string") return nextUsd;
+  if (spentUsd + nextUsd > MAX_DAILY_OUTFLOW_USD) return "This wallet is at today's entry cap. Try again tomorrow.";
+  return null;
+}
+
 export async function verifyRankedPayment(input: {
   userKey: string;
   signature: string;
@@ -110,11 +116,11 @@ export async function verifyRankedPayment(input: {
 }): Promise<{ error: string } | { asset: StakeAsset; baseUnits: bigint }> {
   const asset = duelStakeAsset(input.duel);
   const amount = rankedEntry(input.duel);
-  if (isTelegramUser(input.userKey) && asset === "rhive") {
-    return { error: "Telegram ranked duels use SOL or USDC." };
+  if (isTelegramUser(input.userKey) && asset !== "sol") {
+    return { error: "Ranked duels use SOL." };
   }
   if (!isTelegramUser(input.userKey) && asset !== "rhive") {
-    return { error: "Cherry ranked duels use $RHIVE." };
+    return { error: "Ranked duels use $RHIVE." };
   }
   if (asset === "rhive") {
     const problem = await verifyEntryPayment({

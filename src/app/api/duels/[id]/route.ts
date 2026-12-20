@@ -1,6 +1,7 @@
 import { cancelOpen, duelCard, expireStaleDuels, finishIfReady, getDuel, settle } from "@/lib/duels";
 import { assertSameOriginWrite, blockedCountryResponse } from "@/lib/http";
 import { readSession } from "@/lib/session";
+import { samePlatform } from "@/lib/stake";
 
 export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
   const blocked = await blockedCountryResponse(request);
@@ -12,6 +13,10 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   let duel = await getDuel(id);
   if (!duel) return Response.json({ error: "Duel not found" }, { status: 404 });
   if (duel.status === "practice" && duel.creator_key !== session.userKey) {
+    return Response.json({ error: "Duel not found" }, { status: 404 });
+  }
+  const participant = duel.creator_key === session.userKey || duel.opponent_key === session.userKey;
+  if (!participant && !samePlatform(duel.creator_key, session.userKey)) {
     return Response.json({ error: "Duel not found" }, { status: 404 });
   }
   if (duel.status === "live" && duel.creator_ms !== null && duel.opponent_ms !== null) await finishIfReady(id);

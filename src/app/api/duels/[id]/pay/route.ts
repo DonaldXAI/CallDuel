@@ -3,8 +3,10 @@ import { assertSameOriginWrite, blockedCountryResponse } from "@/lib/http";
 import { verifyRankedPayment } from "@/lib/ranked-pay";
 import { ageAttested, readSession } from "@/lib/session";
 import { recordSpend, signatureUsed, spendOwner } from "@/lib/spends";
-import { formatStake } from "@/lib/stake";
+import { formatStake, isTelegramUser } from "@/lib/stake";
 import { duelStakeAsset } from "@/lib/duels";
+import { acceptCreatorDeposit } from "@/lib/telegram-deposit";
+import { takeLimit } from "@/lib/limits";
 
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   const cross = assertSameOriginWrite(request);
@@ -18,12 +20,20 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   }
   const { id } = await context.params;
   const body = (await request.json().catch(() => ({}))) as { signature?: string };
-  if (!body.signature) return Response.json({ error: "Missing payment signature" }, { status: 400 });
-
   const duel = await getDuel(id);
   if (!duel || duel.creator_key !== session.userKey) {
     return Response.json({ error: "This duel is not waiting for your payment." }, { status: 409 });
   }
+  if (isTelegramUser(session.userKey)) {
+      if (!(await takeLimit(`sol-deposit:${session.userKey}`, 400, 10 * 60 * 1000))) {
+      return Response.json({ error: "Too many deposit checks. Try again shortly." }, { status: 429 });
+    }
+    const accepted = await acceptCreatorDeposit(session, duel);
+    if ("pending" in accepted) return Response.json({ pending: true });
+    if ("error" in accepted) return Response.json({ error: accepted.error }, { status: accepted.status });
+    return Response.json({ duel: accepted.duel ? await duelCard(accepted.duel, session.userKey) : null });
+  }
+  if (!body.signature) return Response.json({ error: "Missing payment signature" }, { status: 400 });
   const payer = session.paymentWallet ?? session.wallet;
   if (!payer) return Response.json({ error: "No paying wallet on this session." }, { status: 409 });
   if (duel.creator_sig === body.signature) {

@@ -15,14 +15,24 @@ export function isTelegramUser(userKey: string): boolean {
   return userKey.startsWith("tg:");
 }
 
+export function playPlatform(userKey: string): "telegram" | "guest" | "cherry" {
+  if (userKey.startsWith("tg:")) return "telegram";
+  if (userKey.startsWith("guest:")) return "guest";
+  return "cherry";
+}
+
+export function samePlatform(left: string, right: string): boolean {
+  return playPlatform(left) === playPlatform(right);
+}
+
 export function rankedAssetFor(userKey: string, requested: unknown): StakeAsset | { error: string } {
   if (isTelegramUser(userKey)) {
     const asset = requested == null || requested === "" ? "sol" : parseStakeAsset(requested);
-    if (asset !== "sol" && asset !== "usdc") return { error: "Telegram ranked duels use SOL or USDC." };
-    return asset;
+    if (asset !== "sol") return { error: "Ranked duels use SOL." };
+    return "sol";
   }
   if (requested != null && requested !== "" && requested !== "rhive") {
-    return { error: "Cherry ranked duels use $RHIVE." };
+    return { error: "Ranked duels use $RHIVE." };
   }
   return "rhive";
 }

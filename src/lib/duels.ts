@@ -4,7 +4,7 @@ import { COMMISSION_BPS, OPEN_DUEL_MS, TARGET_COUNT } from "@/lib/cherry";
 import { MAX_RUN_TAPS, MIN_HIT_GAP_MS, MIN_RUN_MS, POST_FETCH_MIN_MS, TARGETS_PER_WAVE, hitSlot, playerSeed, reactionFloorMs, reactionsLookAutomated, readWaveState, waveTargets } from "@/lib/game";
 import { compareGameScores, gameMeta, parseGameType, type GameType } from "@/lib/games";
 import { findTreasuryTransfer, sendRhiveFromTreasury, treasuryAddress } from "@/lib/solana-server";
-import { parseStakeAsset, winnerStake, type StakeAsset } from "@/lib/stake";
+import { parseStakeAsset, playPlatform, samePlatform, winnerStake, type StakeAsset } from "@/lib/stake";
 import { findTelegramTreasuryTransfer, sendTelegramStakeFromTreasury, telegramAsset } from "@/lib/stake-server";
 import type { SessionUser } from "@/lib/session";
 
@@ -312,10 +312,21 @@ export async function queueOrphanRefund(input: {
 
 export async function expireStaleDuels() {
   await refundOrphanPayments();
-  await sql(
-    `update duels set status = 'cancelled', updated_at = now()
+  const unpaid = await sql<DuelRow>(
+    `select * from duels
       where status = 'awaiting_payment' and expires_at is not null and expires_at < now()`,
   );
+  for (const duel of unpaid) {
+    if (duelStakeAsset(duel) === "sol") {
+      const { reclaimSolDeposit } = await import("@/lib/telegram-deposit");
+      await reclaimSolDeposit(duel, "creator");
+    }
+    await sql(
+      `update duels set status = 'cancelled', updated_at = now()
+        where id = $1 and status = 'awaiting_payment'`,
+      [duel.id],
+    );
+  }
   const stale = await sql<DuelRow>(
     `select * from duels
       where status = 'open' and expires_at is not null and expires_at < now()`,
@@ -412,9 +423,14 @@ export async function listOpenDuels(viewer: string) {
   return sql<DuelRow>(
     `select * from duels
       where status = 'open' and creator_key <> $1 and coalesce(entry_amount_rhive, 0) = 0
+        and (
+          ($2 = 'telegram' and creator_key like 'tg:%')
+          or ($2 = 'guest' and creator_key like 'guest:%')
+          or ($2 = 'cherry' and creator_key not like 'tg:%' and creator_key not like 'guest:%')
+        )
       order by created_at desc
       limit 20`,
-    [viewer],
+    [viewer, playPlatform(viewer)],
   );
 }
 
@@ -441,12 +457,12 @@ export async function createDuel(user: SessionUser, entryAmountRhive: number, ne
   return getDuel(id);
 }
 
-export async function markCreatorPaid(id: string, signature: string) {
+export async function markCreatorPaid(id: string, signature: string, wallet?: string | null) {
   const updated = await sql<DuelRow>(
-    `update duels set status = 'open', creator_sig = $2, updated_at = now()
+    `update duels set status = 'open', creator_sig = $2, creator_wallet = coalesce($3, creator_wallet), updated_at = now()
       where id = $1 and status = 'awaiting_payment'
       returning *`,
-    [id, signature],
+    [id, signature, wallet ?? null],
   );
   return Boolean(updated[0]);
 }
@@ -500,8 +516,12 @@ export async function reserveRankedMatch(user: SessionUser, entryAmountRhive: nu
       where status = 'open' and reserved_by = $1 and reserved_until > now() and entry_amount_rhive = $2
         and coalesce(stake_asset, 'rhive') = $4
         and ($3 = 'all' or game_type = $3)
+        and (
+          ($5 = 'telegram' and creator_key like 'tg:%')
+          or ($5 = 'cherry' and creator_key not like 'tg:%' and creator_key not like 'guest:%')
+        )
       limit 1`,
-    [user.userKey, entryAmountRhive, gameType, stakeAsset],
+    [user.userKey, entryAmountRhive, gameType, stakeAsset, playPlatform(user.userKey)],
   );
   if (held[0]) return { duel: held[0] };
   if (await rankedBusy(user.userKey)) {
@@ -516,8 +536,12 @@ export async function reserveRankedMatch(user: SessionUser, entryAmountRhive: nu
         and creator_key <> $2
         and (reserved_until is null or reserved_until < now() or reserved_by = $2)
         and ($3 = 'all' or game_type = $3)
+        and (
+          ($5 = 'telegram' and creator_key like 'tg:%')
+          or ($5 = 'cherry' and creator_key not like 'tg:%' and creator_key not like 'guest:%')
+        )
       order by random()`,
-    [entryAmountRhive, user.userKey, gameType, stakeAsset],
+    [entryAmountRhive, user.userKey, gameType, stakeAsset, playPlatform(user.userKey)],
   );
   const eligible: DuelRow[] = [];
   for (const duel of candidates) {
@@ -533,24 +557,25 @@ export async function reserveRankedMatch(user: SessionUser, entryAmountRhive: nu
   for (const duel of eligible) {
     const claimed = await sql<DuelRow>(
       `update duels
-          set reserved_by = $2, reserved_until = now() + interval '3 minutes', updated_at = now()
+          set reserved_by = $2, reserved_until = now() + ($3::text)::interval, updated_at = now()
         where id = $1
           and status = 'open'
           and (reserved_until is null or reserved_until < now() or reserved_by = $2)
         returning *`,
-      [duel.id, user.userKey],
+      [duel.id, user.userKey, playPlatform(user.userKey) === "telegram" ? "15 minutes" : "3 minutes"],
     );
     if (claimed[0]) return { duel: claimed[0] };
   }
   return { error: "No ranked match is waiting at that entry. Create one and wait for an opponent." };
 }
 
-export async function joinDuel(id: string, user: SessionUser, signature: string | null, netHash: string | null) {
+export async function joinDuel(id: string, user: SessionUser, signature: string | null, netHash: string | null, payerWallet?: string | null) {
   await expireStaleDuels();
   const duel = await getDuel(id);
   if (!duel || duel.status !== "open") return { error: "That duel is no longer open." };
   if (duel.creator_key === user.userKey) return { error: "You cannot join your own duel." };
-  const joinerWallet = user.paymentWallet ?? user.wallet;
+  if (!samePlatform(duel.creator_key, user.userKey)) return { error: "That duel is not open in this app." };
+  const joinerWallet = payerWallet ?? user.paymentWallet ?? user.wallet;
   if (duel.creator_wallet && joinerWallet && duel.creator_wallet === joinerWallet) {
     return { error: "The same wallet cannot play both sides of a duel." };
   }
@@ -578,14 +603,14 @@ export async function joinDuel(id: string, user: SessionUser, signature: string 
             set status = 'live', opponent_key = $2, opponent_wallet = $3, opponent_sig = $4, opponent_net = $5, live_at = now(), updated_at = now()
           where id = $1 and status = 'open' and reserved_by = $2 and reserved_until > now()
           returning *`,
-        [id, user.userKey, user.paymentWallet ?? user.wallet, signature, netHash],
+        [id, user.userKey, joinerWallet, signature, netHash],
       )
     : await sql<DuelRow>(
         `update duels
             set status = 'live', opponent_key = $2, opponent_wallet = $3, opponent_sig = $4, opponent_net = $5, live_at = now(), updated_at = now()
           where id = $1 and status = 'open'
           returning *`,
-        [id, user.userKey, user.paymentWallet ?? user.wallet, signature, netHash],
+        [id, user.userKey, joinerWallet, signature, netHash],
       );
   if (!updated[0]) return { error: "Someone else joined this duel first." };
   return { duel: updated[0] };
@@ -993,6 +1018,10 @@ export async function cancelOpen(id: string, user: SessionUser) {
     return { error: "This duel can no longer be cancelled." };
   }
   const stake = rankedEntry(duel);
+  if (stake > 0 && !duel.creator_sig && duelStakeAsset(duel) === "sol") {
+    const { reclaimSolDeposit } = await import("@/lib/telegram-deposit");
+    await reclaimSolDeposit(duel, "creator");
+  }
   if (stake > 0 && duel.creator_sig && duel.creator_wallet && treasuryAddress()) {
     try {
       const sig = await payFromTreasury({

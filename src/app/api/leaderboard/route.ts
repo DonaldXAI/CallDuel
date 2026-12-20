@@ -1,6 +1,7 @@
 import { sql } from "@/lib/db";
 import { blockedCountryResponse } from "@/lib/http";
 import { readSession } from "@/lib/session";
+import { playPlatform } from "@/lib/stake";
 
 export async function GET(request: Request) {
   const blocked = await blockedCountryResponse(request);
@@ -26,9 +27,15 @@ export async function GET(request: Request) {
         and d.creator_ms is not null
         and d.opponent_ms is not null
       where u.user_key not like 'guest:%'
+        and (
+          ($1 = 'telegram' and u.user_key like 'tg:%')
+          or ($1 = 'cherry' and u.user_key not like 'tg:%')
+          or ($1 = 'guest' and false)
+        )
       group by u.user_key, u.display_name, u.handle, u.avatar_url
       order by wins desc, best_ms asc nulls last
       limit 20`,
+    [playPlatform(session.userKey)],
   );
 
   let friends: typeof leaders = [];

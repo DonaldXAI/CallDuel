@@ -4,6 +4,7 @@ import { quoteRankedEntry } from "@/lib/ranked-pay";
 import { ageAttested, hashNetwork, readSession } from "@/lib/session";
 import { isTelegramUser, rankedAssetFor } from "@/lib/stake";
 import { treasuryAddress } from "@/lib/solana-server";
+import { telegramDepositQuote } from "@/lib/telegram-deposit";
 
 export async function POST(request: Request) {
   const cross = assertSameOriginWrite(request);
@@ -12,11 +13,8 @@ export async function POST(request: Request) {
   if (blocked) return blocked;
   const session = await readSession(request);
   if (!session) return Response.json({ error: "Sign in required" }, { status: 401 });
-  if (session.guest || !session.paymentWallet) {
-    const error = isTelegramUser(session.userKey)
-      ? "Connect a Solana wallet to pay the SOL or USDC entry."
-      : "Ranked duels need a connected wallet. Open CallDuel in Cherry to pay the entry.";
-    return Response.json({ error }, { status: 403 });
+  if (session.guest || (!isTelegramUser(session.userKey) && !session.paymentWallet)) {
+    return Response.json({ error: "Ranked duels need a connected wallet. Open CallDuel in Cherry to pay the entry." }, { status: 403 });
   }
   const body = (await request.json().catch(() => ({}))) as { ageConfirmed?: boolean; entryAmountRhive?: number; stakeAsset?: string; gameType?: string };
   const gameType = body.gameType === "all" || body.gameType === undefined ? "all" : readGameType(body.gameType);
@@ -31,7 +29,7 @@ export async function POST(request: Request) {
   }
   const quote = await quoteRankedEntry({
     userKey: session.userKey,
-    wallet: session.paymentWallet,
+    wallet: isTelegramUser(session.userKey) ? null : session.paymentWallet,
     requestedAsset: body.stakeAsset,
     requestedAmount: body.entryAmountRhive,
   });
@@ -45,13 +43,15 @@ export async function POST(request: Request) {
   }
   return Response.json({
     duel: await duelCard(duel, session.userKey),
-    payment: {
-      treasury: treasuryAddress(),
-      mint: quote.mint,
-      stakeAsset: quote.asset,
-      amountRhive: quote.amount,
-      decimals: quote.decimals,
-      baseUnits: quote.baseUnits,
-    },
+    payment: quote.asset === "sol"
+      ? await telegramDepositQuote(duel.id, quote.amount, "opponent")
+      : {
+          treasury: treasuryAddress(),
+          mint: quote.mint,
+          stakeAsset: quote.asset,
+          amountRhive: quote.amount,
+          decimals: quote.decimals,
+          baseUnits: quote.baseUnits,
+        },
   });
 }

@@ -279,6 +279,64 @@ export async function sendTelegramStakeFromTreasury(to: string, asset: TelegramS
   return sendAndConfirmTransaction(conn, tx, [treasury], { commitment: "confirmed" });
 }
 
+export function solDepositMemo(duelId: string, role: "creator" | "opponent") {
+  return `callduel:entry:${duelId}:${role}`;
+}
+
+export function solPayUrl(treasury: string, amount: number, memo: string) {
+  const params = new URLSearchParams({
+    amount: String(amount),
+    memo,
+    label: "CallDuel",
+    message: "Ranked duel entry",
+  });
+  return `solana:${treasury}?${params.toString()}`;
+}
+
+export async function findSolEntryDeposit(input: {
+  memo: string;
+  amount: number;
+  notBefore: Date;
+  alreadyRecorded: (signature: string) => Promise<boolean>;
+}): Promise<{ signature: string; payer: string } | null> {
+  const treasury = treasuryAddress();
+  if (!treasury) return null;
+  const conn = connection();
+  const expected = stakeBaseUnits("sol", input.amount);
+  let signatures;
+  try {
+    signatures = await conn.getSignaturesForAddress(new PublicKey(treasury), { limit: 40 }, "confirmed");
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "";
+    if (message.includes("could not find account")) return null;
+    throw error;
+  }
+  const minTime = Math.floor(input.notBefore.getTime() / 1000) - 60;
+  const matches: Array<{ signature: string; payer: string; blockTime: number }> = [];
+  for (const row of signatures) {
+    if (row.err || (row.blockTime != null && row.blockTime < minTime)) continue;
+    if (await input.alreadyRecorded(row.signature)) continue;
+    const tx = await conn.getTransaction(row.signature, {
+      commitment: "confirmed",
+      maxSupportedTransactionVersion: 0,
+    });
+    if (!tx?.meta || tx.meta.err || !tx.blockTime) continue;
+    if (memoFromLogs(tx.meta.logMessages) !== input.memo) continue;
+    const keys = accountKeys(tx as never);
+    const treasuryIndex = keys.indexOf(treasury);
+    const payer = keys[0];
+    const payerIndex = payer ? keys.indexOf(payer) : -1;
+    if (treasuryIndex < 0 || payerIndex < 0 || !payer || payer === treasury) continue;
+    const treasuryDelta = BigInt(tx.meta.postBalances[treasuryIndex] ?? 0) - BigInt(tx.meta.preBalances[treasuryIndex] ?? 0);
+    const payerDelta = BigInt(tx.meta.preBalances[payerIndex] ?? 0) - BigInt(tx.meta.postBalances[payerIndex] ?? 0);
+    if (treasuryDelta !== expected || payerDelta < expected) continue;
+    matches.push({ signature: row.signature, payer, blockTime: tx.blockTime });
+  }
+  matches.sort((left, right) => left.blockTime - right.blockTime);
+  const first = matches[0];
+  return first ? { signature: first.signature, payer: first.payer } : null;
+}
+
 export function telegramAsset(asset: StakeAsset | null | undefined): TelegramStakeAsset | null {
   return asset === "sol" || asset === "usdc" ? asset : null;
 }
