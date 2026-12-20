@@ -12,7 +12,7 @@ export async function POST(request: Request) {
   const session = await readSession(request);
   if (!session) return Response.json({ error: "Sign in required" }, { status: 401 });
   if (session.guest || !session.paymentWallet) {
-    return Response.json({ error: "Paid duels open inside Cherry, with your wallet already connected." }, { status: 403 });
+    return Response.json({ error: "Ranked duels need a connected wallet. Open CallDuel in Cherry to pay the entry." }, { status: 403 });
   }
   const body = (await request.json().catch(() => ({}))) as { ageConfirmed?: boolean; entryAmountRhive?: number; gameType?: string };
   const gameType = body.gameType === "all" || body.gameType === undefined ? "all" : readGameType(body.gameType);

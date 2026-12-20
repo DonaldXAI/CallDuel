@@ -1,7 +1,5 @@
 import type { NextConfig } from "next";
-
-const FRAME_ANCESTORS =
-  "frame-ancestors 'self' https://chat.cherry.fun https://cherry.fun https://*.cherry.fun";
+import { FRAME_ANCESTORS } from "./src/lib/cherry";
 
 const nextConfig: NextConfig = {
   cacheComponents: true,

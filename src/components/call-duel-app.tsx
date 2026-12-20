@@ -39,6 +39,45 @@ import { SequenceEcho } from "@/components/games/SequenceEcho";
 import { OddOneOut } from "@/components/games/OddOneOut";
 import { LaneDodger } from "@/components/games/LaneDodger";
 import { GAME_TYPES, GAMES, formatGameScore, type GameType } from "@/lib/games";
+import { telegramDuelLink } from "@/lib/telegram-app";
+
+type TelegramWebApp = {
+  initData: string;
+  initDataUnsafe?: { start_param?: string };
+  ready: () => void;
+  expand: () => void;
+  openTelegramLink: (url: string) => void;
+  BackButton: { show: () => void; hide: () => void; onClick: (handler: () => void) => void; offClick: (handler: () => void) => void };
+  contentSafeAreaInset?: { top: number; bottom: number; left: number; right: number };
+  safeAreaInset?: { top: number; bottom: number; left: number; right: number };
+};
+
+function telegramLaunch(): boolean {
+  if (typeof window === "undefined") return false;
+  return /tgWebApp/.test(window.location.hash + window.location.search);
+}
+
+function telegramApp(): TelegramWebApp | null {
+  if (typeof window === "undefined") return null;
+  const app = (window as Window & { Telegram?: { WebApp?: TelegramWebApp } }).Telegram?.WebApp;
+  return app?.initData ? app : null;
+}
+
+async function waitForTelegramApp(): Promise<TelegramWebApp> {
+  const started = Date.now();
+  while (Date.now() - started < 8000) {
+    const app = telegramApp();
+    if (app) return app;
+    await new Promise((resolve) => window.setTimeout(resolve, 40));
+  }
+  throw new Error("Telegram did not finish opening CallDuel. Close it and open it again.");
+}
+
+function telegramStartDuelId(): string | null {
+  if (typeof window === "undefined") return null;
+  const raw = telegramApp()?.initDataUnsafe?.start_param || new URLSearchParams(window.location.search).get("tgWebAppStartParam") || "";
+  return /^[a-z0-9]{8,32}$/i.test(raw) ? raw : null;
+}
 
 type UserView = {
   userKey: string;
@@ -195,7 +234,8 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
   const [nowTick, setNowTick] = useState(0);
   const [didWin, setDidWin] = useState(false);
   const [seenWinId, setSeenWinId] = useState<string | null>(null);
-  const linkedId = blink?.route?.match(/\/duel\/([^/?]+)/)?.[1] || duelPathId(initialDuelId);
+  const [inTelegram, setInTelegram] = useState(false);
+  const linkedId = blink?.route?.match(/\/duel\/([^/?]+)/)?.[1] || duelPathId(initialDuelId) || telegramStartDuelId();
   const openedLink = useRef<string | null>(null);
   const refreshedDone = useRef<string | null>(null);
   const viewingDuelId = useRef<string | null>(null);
@@ -250,6 +290,24 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
         }
         if (inCherry) {
           setSessionToken(null);
+          return;
+        }
+        if (telegramLaunch()) {
+          setInTelegram(true);
+          const telegram = await waitForTelegramApp();
+          telegram.ready();
+          telegram.expand();
+          setSessionToken(null);
+          const response = await fetch("/api/auth/telegram", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ initData: telegram.initData }),
+          });
+          const body = await response.json();
+          if (!response.ok) throw new Error(body.error || "Telegram sign-in failed");
+          if (cancelled) return;
+          setSessionToken(body.session);
+          await refresh();
           return;
         }
         if (restoreSessionToken()) {
@@ -342,11 +400,12 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
     return () => window.clearInterval(timer);
     }, [screen, active, refresh]);
 
+  const telegramInset = inTelegram ? telegramApp()?.contentSafeAreaInset ?? telegramApp()?.safeAreaInset : undefined;
   const pad = {
-    paddingTop: display.safeArea ? display.safeArea.top + 12 : undefined,
-    paddingRight: display.safeArea ? display.safeArea.right + 16 : undefined,
-    paddingBottom: display.safeArea ? display.safeArea.bottom + 16 : undefined,
-    paddingLeft: display.safeArea ? display.safeArea.left + 16 : undefined,
+    paddingTop: telegramInset ? telegramInset.top + 12 : display.safeArea ? display.safeArea.top + 12 : undefined,
+    paddingRight: telegramInset ? telegramInset.right + 16 : display.safeArea ? display.safeArea.right + 16 : undefined,
+    paddingBottom: telegramInset ? telegramInset.bottom + 16 : display.safeArea ? display.safeArea.bottom + 16 : undefined,
+    paddingLeft: telegramInset ? telegramInset.left + 16 : display.safeArea ? display.safeArea.left + 16 : undefined,
   };
 
   async function startPractice() {
@@ -360,6 +419,10 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
 
   async function startDuel(paid: boolean) {
     setNotice(null);
+    if (paid && inTelegram && !user?.paymentWallet) {
+      setNotice("Ranked duels need a connected wallet. Open CallDuel in Cherry to pay the entry.");
+      return;
+    }
     if (paid && !ageOk) {
       setNotice(copy.age);
       return;
@@ -400,6 +463,10 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
 
   async function findMatch() {
     setNotice(null);
+    if (inTelegram && !user?.paymentWallet) {
+      setNotice("Ranked duels need a connected wallet. Open CallDuel in Cherry to pay the entry.");
+      return;
+    }
     if (!ageOk) {
       setNotice(copy.age);
       return;
@@ -446,7 +513,12 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
 
   async function shareDuel(duel: DuelView) {
     const route = `/duel/${duel.id}`;
-    const url = `${window.location.origin}${route}`;
+    const url = inTelegram ? telegramDuelLink(duel.id) : `${window.location.origin}${route}`;
+    if (inTelegram) {
+      const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(url)}&text=${encodeURIComponent(duel.status === "done" ? "CallDuel result" : "CallDuel challenge")}`;
+      telegramApp()?.openTelegramLink(shareUrl);
+      return;
+    }
     if (inCherry) {
       try {
         const result = await share({
@@ -600,6 +672,23 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
     void refresh();
   }
 
+  useEffect(() => {
+    const telegram = inTelegram ? telegramApp() : null;
+    if (!telegram) return;
+    const onBack = () => {
+      setNotice(null);
+      window.history.replaceState(null, "", "/");
+      setScreen("home");
+      void refresh();
+    };
+    if (screen === "home") telegram.BackButton.hide();
+    else {
+      telegram.BackButton.show();
+      telegram.BackButton.onClick(onBack);
+    }
+    return () => telegram.BackButton.offClick(onBack);
+  }, [inTelegram, screen, refresh]);
+
   if (blocked) {
     return (
       <main className={safeClass} style={pad}>
@@ -673,6 +762,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
           tick={nowTick}
           onPlay={() => setScreen("play")}
           onAccept={() => void join(active).catch((e) => setNotice(e.message))}
+          shareLabel={inTelegram ? "Share to Telegram" : copy.share}
           onShare={() => void shareDuel(active).catch((e) => setNotice(e.message))}
           onRematch={handleRematch}
           onBack={() => goTab("home")}
@@ -723,7 +813,11 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
           </div>
           <p className="text-sm text-muted-foreground">{copy.limits}</p>
           <p className="text-sm text-muted-foreground">{copy.reports}</p>
-          {!inCherry && <p className="text-sm text-muted-foreground">{copy.outside}</p>}
+          {inTelegram ? (
+            <p className="text-sm text-muted-foreground">Signed in with Telegram. Practice and free duels are open. Ranked entry still needs the Cherry wallet.</p>
+          ) : !inCherry ? (
+            <p className="text-sm text-muted-foreground">{copy.outside}</p>
+          ) : null}
           <a className="inline-flex min-h-11 items-center text-sm text-cyan" href={TERMS_URL} target="_blank" rel="noreferrer">{copy.terms}</a>
           <a className="inline-flex min-h-11 items-center text-sm text-cyan" href={PRIVACY_URL} target="_blank" rel="noreferrer">{copy.privacy}</a>
         </section>
@@ -878,6 +972,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
           open={didWin}
           onClose={() => setDidWin(false)}
           onShare={handleShareToCherry}
+          shareLabel={inTelegram ? "Share to Telegram" : "Share to Cherry Chat"}
           onRematch={handleRematch}
           logoSrc="/callduel-logo.png"
           scoreLabel={`${formatGameScore(active.yourMs, active.scoreLabel)} – ${formatGameScore(active.theirMs, active.scoreLabel)}`}
@@ -1074,6 +1169,7 @@ function DuelPanel({
   onPlay,
   onAccept,
   onShare,
+  shareLabel,
   onRematch,
   onBack,
   onCancel,
@@ -1086,6 +1182,7 @@ function DuelPanel({
   onPlay: () => void;
   onAccept: () => void;
   onShare: () => void;
+  shareLabel: string;
   onRematch: () => void;
   onBack: () => void;
   onCancel: () => void;
@@ -1152,7 +1249,7 @@ function DuelPanel({
         <button type="button" className="cta-lime min-h-12 font-display text-sm font-bold tracking-[0.14em]" onClick={onPlay}>{copy.play}</button>
       )}
       {duel.status !== "practice" && (
-        <button type="button" className="glass glow-cyan min-h-12 text-sm font-bold tracking-wide text-cyan" onClick={onShare}>{copy.share}</button>
+        <button type="button" className="glass glow-cyan min-h-12 text-sm font-bold tracking-wide text-cyan" onClick={onShare}>{shareLabel}</button>
       )}
       {finished && (
         <button type="button" className="glass min-h-11 text-sm font-bold" onClick={onRematch}>

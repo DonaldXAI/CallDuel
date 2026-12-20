@@ -24,10 +24,21 @@ env -u DATABASE_URL npm start -- -H 127.0.0.1 -p 43147
 
 - App id: `1b2fad62-8c01-47f8-866f-e27846a0a9b0`
 - Domain proof: `/.well-known/cherry-app.json`
-- HTML responses send `Content-Security-Policy: frame-ancestors 'self' https://chat.cherry.fun https://cherry.fun https://*.cherry.fun` and no `X-Frame-Options`.
+- HTML responses send `Content-Security-Policy` with `frame-ancestors` for this origin, Cherry, and Telegram, and no `X-Frame-Options`.
 - Inside Cherry, the launch token is exchanged once at `POST /api/auth/cherry`. The backend verifies it with `verifyLaunchToken` and keys the account by `cherry_id ?? sub`.
 - The session token stays in memory and is sent as `Authorization: Bearer …`.
 - Every user payment is labeled, stays under the verified Cherry limits of $1,000 per transaction and $5,000 per wallet per day, and carries the app reference key.
+
+## Telegram
+
+- Mini App: `https://t.me/CallDuelBot/CallDuel`
+- The Mini App URL in BotFather must be `https://callduel1.vercel.app`.
+- HTML responses also allow Telegram to frame the app: `https://web.telegram.org`, `https://webk.telegram.org`, `https://webz.telegram.org`, and `https://telegram.org`.
+- Inside Telegram, `POST /api/auth/telegram` verifies `Telegram.WebApp.initData` with `TELEGRAM_BOT_TOKEN` and keys the account by `tg:<telegram user id>`.
+- A duel share opens `https://t.me/CallDuelBot/CallDuel?startapp=<duel id>`.
+- Practice and free duels work from a Telegram sign-in. Ranked entry still needs the Cherry wallet, because Telegram sign-in does not attach a Solana wallet.
+
+Set `TELEGRAM_BOT_TOKEN` on the Vercel project, then redeploy. Do not put the token in the client or in the repository.
 
 Optional environment:
 
@@ -38,6 +49,7 @@ Optional environment:
 | `SOLANA_RPC_URL` | RPC for payment checks and payouts. Defaults to mainnet, and retries that public endpoint if it returns 403. |
 | `NEXT_PUBLIC_SOLANA_RPC_URL` | Optional RPC for the wallet adapter. Ranked balance checks use the app server, not the browser. |
 | `DUEL_TREASURY_SECRET` | Base64 or JSON byte array of the operator keypair that receives $RHIVE entries and pays winners. Keep SOL in this wallet for fees and rent. |
+| `TELEGRAM_BOT_TOKEN` | Bot token for `@CallDuelBot`. Required before Telegram Mini App sign-in can succeed. |
 | `RHIVE_MINT` | Optional. Server mint. Defaults to `63F3fcfyxN29bunho5QgB1vWpkwCCRQs2ToFYhwbjupx`. |
 | `NEXT_PUBLIC_RHIVE_MINT` | Optional. Mint the wallet transaction uses. Set it to the same value as `RHIVE_MINT`. |
 | `RANKED_ENTRY_RHIVE` | Optional default ranked entry. Defaults to `1000`. |

@@ -14,4 +14,4 @@ export const TARGET_COUNT = 10;
 export const OPEN_DUEL_MS = 4 * 60 * 60 * 1000;
 export const MISS_PENALTY_MS = 350;
 export const FRAME_ANCESTORS =
-  "frame-ancestors 'self' https://chat.cherry.fun https://cherry.fun https://*.cherry.fun";
+  "frame-ancestors 'self' https://chat.cherry.fun https://cherry.fun https://*.cherry.fun https://web.telegram.org https://webk.telegram.org https://webz.telegram.org https://telegram.org";

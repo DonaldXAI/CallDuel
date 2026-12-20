@@ -75,7 +75,7 @@ export async function POST(request: Request) {
       return Response.json({ error: "Finish or cancel your current ranked duel before starting another." }, { status: 409 });
     }
     if (session.guest || !session.paymentWallet) {
-      return Response.json({ error: "Paid duels open inside Cherry, with your wallet already connected." }, { status: 403 });
+      return Response.json({ error: "Ranked duels need a connected wallet. Open CallDuel in Cherry to pay the entry." }, { status: 403 });
     }
     if (!body.ageConfirmed || !ageAttested(session)) {
       return Response.json({ error: "Confirm you are 18 or older before a paid duel." }, { status: 403 });

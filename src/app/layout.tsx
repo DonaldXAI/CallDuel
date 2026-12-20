@@ -33,6 +33,7 @@ export const viewport: Viewport = {
 };
 
 const themeBoot = `(function(){try{var q=new URLSearchParams(location.search);var theme=q.get("cherry_theme")==="light"?"light":"dark";var lang=q.get("cherry_lang")||"en";var root=document.documentElement;root.lang=lang;root.dataset.cherryTheme=theme;root.classList.toggle("dark",theme!=="light");root.style.colorScheme=theme;}catch(e){}})();`;
+const telegramBoot = `(function(){try{if((location.hash+location.search).indexOf("tgWebApp")===-1)return;var s=document.createElement("script");s.src="https://telegram.org/js/telegram-web-app.js?65";s.async=false;document.head.appendChild(s);}catch(e){}})();`;
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
@@ -43,6 +44,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       suppressHydrationWarning
     >
       <head>
+        <script dangerouslySetInnerHTML={{ __html: telegramBoot }} />
         <script dangerouslySetInnerHTML={{ __html: themeBoot }} />
       </head>
       <body className="min-h-full overflow-x-hidden bg-background text-foreground">

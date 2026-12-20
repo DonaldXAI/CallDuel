@@ -6,6 +6,7 @@ interface WinOverlayProps {
   open: boolean;
   onClose: () => void;
   onShare?: () => void;
+  shareLabel?: string;
   onRematch?: () => void;
   logoSrc?: string;
   scoreLabel?: string; // e.g. "980 – 640"
@@ -24,6 +25,7 @@ export default function WinOverlay({
   open,
   onClose,
   onShare,
+  shareLabel = "Share to Cherry Chat",
   onRematch,
   logoSrc = "/callduel-logo.png",
   scoreLabel = "WIN",
@@ -127,7 +129,7 @@ export default function WinOverlay({
               onClick={onShare}
               className="w-full rounded-xl bg-gradient-to-r from-[#A3FF12] to-[#7BE800] py-3 text-sm font-black uppercase tracking-wide text-[#07090D] shadow-[0_0_20px_rgba(163,255,18,0.35)] transition active:scale-[0.98]"
             >
-              Share to Cherry Chat
+              {shareLabel}
             </button>
           )}
           <div className="flex gap-2">
