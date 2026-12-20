@@ -92,6 +92,23 @@ function telegramStartDuelId(): string | null {
   return duelIdFromStartParam(telegramLaunchParam());
 }
 
+function visibleAppHeight(): number {
+  const values = [window.innerHeight];
+  const visual = window.visualViewport?.height;
+  if (visual && visual > 0) values.push(visual);
+  const telegram = telegramApp()?.viewportStableHeight;
+  if (typeof telegram === "number" && telegram > 0) values.push(telegram);
+  const cssStable = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--tg-viewport-stable-height"));
+  if (Number.isFinite(cssStable) && cssStable > 0) values.push(cssStable);
+  const usable = values.filter((value) => Number.isFinite(value) && value > 0);
+  return usable.length ? Math.round(Math.min(...usable)) : 0;
+}
+
+function applyVisibleAppHeight() {
+  const height = visibleAppHeight();
+  if (height > 0) document.documentElement.style.setProperty("--app-height", `${height}px`);
+}
+
 type UserView = {
   userKey: string;
   displayName: string;
@@ -259,6 +276,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
   const openedLink = useRef<string | null>(null);
   const refreshedDone = useRef<string | null>(null);
   const viewingDuelId = useRef<string | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
 
   function adoptDuel(duel: DuelView) {
     viewingDuelId.current = duel.id;
@@ -321,12 +339,8 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
           telegram.ready();
           telegram.expand();
           telegram.disableVerticalSwipes?.();
-          const applyViewport = () => {
-            const height = telegram.viewportStableHeight;
-            if (height && height > 0) document.documentElement.style.setProperty("--app-height", `${height}px`);
-          };
-          applyViewport();
-          telegram.onEvent?.("viewportChanged", applyViewport);
+          applyVisibleAppHeight();
+          telegram.onEvent?.("viewportChanged", applyVisibleAppHeight);
           setSessionToken(null);
           const response = await fetch("/api/telegram/auth", {
             method: "POST",
@@ -431,6 +445,66 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
     return () => window.clearInterval(timer);
     }, [screen, active, refresh]);
 
+  useEffect(() => {
+    applyVisibleAppHeight();
+    const onResize = () => applyVisibleAppHeight();
+    window.addEventListener("resize", onResize);
+    window.visualViewport?.addEventListener("resize", onResize);
+    window.visualViewport?.addEventListener("scroll", onResize);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      window.visualViewport?.removeEventListener("resize", onResize);
+      window.visualViewport?.removeEventListener("scroll", onResize);
+    };
+  }, [inTelegram]);
+
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ top: 0 });
+  }, [screen]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    let startX = 0;
+    let startY = 0;
+    let startTop = 0;
+    let tracking = false;
+    let manual = false;
+    const onStart = (event: TouchEvent) => {
+      if (event.touches.length !== 1) return;
+      startX = event.touches[0].clientX;
+      startY = event.touches[0].clientY;
+      startTop = el.scrollTop;
+      tracking = true;
+      manual = false;
+    };
+    const onMove = (event: TouchEvent) => {
+      if (!tracking || event.touches.length !== 1) return;
+      if (el.scrollHeight <= el.clientHeight + 1) return;
+      const deltaX = event.touches[0].clientX - startX;
+      const delta = startY - event.touches[0].clientY;
+      if (Math.abs(delta) < 2 || Math.abs(delta) < Math.abs(deltaX)) return;
+      if (!manual && Math.abs(el.scrollTop - startTop) > 1) return;
+      manual = true;
+      const next = Math.max(0, Math.min(el.scrollHeight - el.clientHeight, startTop + delta));
+      el.scrollTop = next;
+      if (event.cancelable) event.preventDefault();
+    };
+    const onEnd = () => {
+      tracking = false;
+    };
+    el.addEventListener("touchstart", onStart, { passive: true });
+    el.addEventListener("touchmove", onMove, { passive: false });
+    el.addEventListener("touchend", onEnd);
+    el.addEventListener("touchcancel", onEnd);
+    return () => {
+      el.removeEventListener("touchstart", onStart);
+      el.removeEventListener("touchmove", onMove);
+      el.removeEventListener("touchend", onEnd);
+      el.removeEventListener("touchcancel", onEnd);
+    };
+  }, [blocked, user]);
+
   const telegramInset = inTelegram ? telegramApp()?.contentSafeAreaInset ?? telegramApp()?.safeAreaInset : undefined;
   const showNav = Boolean(user) && screen !== "play";
   const insetBottom = telegramInset?.bottom ?? display.safeArea?.bottom ?? 0;
@@ -439,7 +513,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
     paddingRight: telegramInset ? telegramInset.right + 16 : display.safeArea ? display.safeArea.right + 16 : undefined,
     paddingLeft: telegramInset ? telegramInset.left + 16 : display.safeArea ? display.safeArea.left + 16 : undefined,
   };
-  const scrollPad = { paddingBottom: (showNav ? 108 : 20) + insetBottom };
+  const scrollPad = { paddingBottom: showNav ? 20 : 20 + insetBottom };
 
   async function startPractice() {
     setNotice(null);
@@ -738,7 +812,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
     }
   }
 
-  const safeClass = "mx-auto flex h-[var(--app-height,100dvh)] max-h-[var(--app-height,100dvh)] w-full max-w-[430px] flex-col overflow-hidden px-3";
+  const safeClass = "app-shell mx-auto flex w-full max-w-[430px] flex-col overflow-hidden px-3";
   const liveCount = mine.filter((duel) => duel.status === "live" || duel.status === "open").length + open.length;
   const streakSource = active && (active.status === "done" || active.status === "payout_pending" || active.status === "paying" || active.status === "settling")
     ? mine.some((duel) => duel.id === active.id)
@@ -820,7 +894,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
       className={`${safeClass} pt-[max(8px,env(safe-area-inset-top))]`}
       style={pad}
     >
-      <div className="app-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain" style={scrollPad}>
+      <div ref={scrollRef} className="app-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain" style={scrollPad}>
       <header className="sticky top-0 z-30 -mx-3 mb-3 border-b border-white/8 bg-[#07090d]/88 px-3 py-2 backdrop-blur-md">
         <div className="flex items-center gap-2">
           {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -945,9 +1019,9 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
           ))}
         </section>
       ) : screen === "profile" ? (
-        <section className="rise glass flex flex-col gap-3 p-3">
+        <section className="rise glass flex flex-col gap-2 p-3">
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/callduel-logo.png" alt="CallDuel" width={120} height={120} className="mx-auto size-[120px]" loading="lazy" decoding="async" />
+          <img src="/callduel-logo.png" alt="CallDuel" width={72} height={72} className="mx-auto size-[72px]" loading="lazy" decoding="async" />
           <div className="flex items-center gap-3">
             <Avatar url={user.avatarUrl} name={user.displayName} tone="lime" />
             <div className="min-w-0">
@@ -1147,7 +1221,10 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
       )}
 
       {showNav && (
-        <nav className="fixed inset-x-0 bottom-0 z-40 border-t border-white/8 bg-[#07090d]/92 pb-[env(safe-area-inset-bottom)] backdrop-blur-md">
+        <nav
+          className="relative z-40 -mx-3 shrink-0 border-t border-white/8 bg-[#07090d]/92 backdrop-blur-md"
+          style={{ paddingBottom: `max(${insetBottom}px, env(safe-area-inset-bottom))` }}
+        >
           <div className="mx-auto grid max-w-[430px] grid-cols-4">
             {([
               ["home", copy.arena],

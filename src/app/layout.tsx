@@ -47,7 +47,7 @@ export const viewport: Viewport = {
   colorScheme: "dark",
 };
 
-const themeBoot = `(function(){try{var q=new URLSearchParams(location.search);var theme=q.get("cherry_theme")==="light"?"light":"dark";var lang=q.get("cherry_lang")||"en";var root=document.documentElement;root.lang=lang;root.dataset.cherryTheme=theme;root.classList.toggle("dark",theme!=="light");root.style.colorScheme=theme;}catch(e){}})();`;
+const themeBoot = `(function(){try{var q=new URLSearchParams(location.search);var theme=q.get("cherry_theme")==="light"?"light":"dark";var lang=q.get("cherry_lang")||"en";var root=document.documentElement;root.lang=lang;root.dataset.cherryTheme=theme;root.classList.toggle("dark",theme!=="light");root.style.colorScheme=theme;function sync(){var visual=window.visualViewport&&window.visualViewport.height;var height=Math.round(Math.min(window.innerHeight||0,visual||window.innerHeight||0));if(height>0)root.style.setProperty("--app-height",height+"px");}sync();window.addEventListener("resize",sync);if(window.visualViewport)window.visualViewport.addEventListener("resize",sync);}catch(e){}})();`;
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
