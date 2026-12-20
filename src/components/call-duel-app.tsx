@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   PublicKey,
+  SystemProgram,
   Transaction,
   TransactionInstruction,
 } from "@solana/web3.js";
@@ -23,7 +24,7 @@ import {
 } from "@cherrydotfun/miniapp-sdk/react";
 import { withAppReference, withTransactionLabel } from "@cherrydotfun/miniapp-sdk/solana";
 import { APP_ID, PRIVACY_URL, TERMS_URL, TOKEN_DECIMALS, TOKEN_SYMBOL } from "@/lib/cherry";
-import { formatRhive, parseEntryAmount, publicRhiveMint, RHIVE_PRESETS, rhiveToBaseUnits } from "@/lib/rhive";
+import { formatRhive, parseEntryAmount, publicRhiveMint, RHIVE_PRESETS } from "@/lib/rhive";
 import { api, restoreSessionToken, setSessionToken } from "@/lib/api-client";
 import { copyFor } from "@/lib/i18n";
 import { walletErrorMessage } from "@/lib/wallet-errors";
@@ -40,6 +41,18 @@ import { OddOneOut } from "@/components/games/OddOneOut";
 import { LaneDodger } from "@/components/games/LaneDodger";
 import { GAME_TYPES, GAMES, formatGameScore, type GameType } from "@/lib/games";
 import { duelIdFromStartParam, telegramDuelLink } from "@/lib/telegram-app";
+import { connectInjectedWallet, sendWalletTransaction, signWalletMessage } from "@/lib/telegram-wallet";
+import {
+  SOL_PRESETS,
+  USDC_MINT,
+  USDC_PRESETS,
+  formatStake,
+  parseStakeAmount,
+  stakeDecimals,
+  telegramStakeBounds,
+  winnerStake,
+  type TelegramStakeAsset,
+} from "@/lib/stake";
 
 type TelegramWebApp = {
   initData: string;
@@ -105,6 +118,7 @@ type DuelView = {
   kind: "practice" | "free" | "ranked";
   stakeLamports: number;
   entryAmountRhive: number;
+  stakeAsset?: "rhive" | "sol" | "usdc";
   potRhive: number;
   commissionRhive: number;
   winnerRhive: number;
@@ -195,6 +209,10 @@ function winStreak(mine: DuelView[], userKey: string) {
 }
 
 const rhive = (amount: number) => formatRhive(amount);
+function duelStakeLabel(duel: { entryAmountRhive: number; stakeAsset?: "rhive" | "sol" | "usdc" }) {
+  const asset = duel.stakeAsset ?? "rhive";
+  return asset === "rhive" ? formatRhive(duel.entryAmountRhive) : formatStake(duel.entryAmountRhive, asset);
+}
 
 export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
   const { isEmbedded: inCherry } = useCherryEnvironment();
@@ -223,8 +241,9 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
   const [ageOk, setAgeOk] = useState(false);
   const [mode, setMode] = useState<DuelMode>("free");
   const [rail, setRail] = useState<"all" | GameType>("all");
-  const [pay, setPay] = useState<null | { duelId: string; kind: "create" | "join"; treasury: string; amountRhive: number; mint: string; decimals: number; baseUnits: string }>(null);
+  const [pay, setPay] = useState<null | { duelId: string; kind: "create" | "join"; treasury: string; amountRhive: number; mint: string; decimals: number; baseUnits: string; stakeAsset: "rhive" | "sol" | "usdc" }>(null);
   const [entryAmount, setEntryAmount] = useState("1000");
+  const [stakeAsset, setStakeAsset] = useState<TelegramStakeAsset>("sol");
   const [rankedMin, setRankedMin] = useState(500);
   const [rankedMax, setRankedMax] = useState(5000);
   const [tokenMint, setTokenMint] = useState(publicRhiveMint());
@@ -294,6 +313,8 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
         }
         if (telegramLaunch()) {
           setInTelegram(true);
+          setStakeAsset("sol");
+          setEntryAmount("0.02");
           const telegram = await waitForTelegramApp();
           telegram.ready();
           telegram.expand();
@@ -417,10 +438,40 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
     setScreen("play");
   }
 
+  async function connectTelegramWallet() {
+    setNotice(null);
+    const walletAddress = await connectInjectedWallet();
+    const challenge = await api<{ message: string }>("/api/telegram/wallet");
+    const signature = await signWalletMessage(challenge.message);
+    const attached = await api<{ paymentWallet: string }>("/api/telegram/wallet", {
+      method: "POST",
+      body: JSON.stringify({ wallet: walletAddress, message: challenge.message, signature }),
+    });
+    setUser((current) => current ? { ...current, wallet: attached.paymentWallet, paymentWallet: attached.paymentWallet } : current);
+  }
+
+  function rankedAmount(): number | null {
+    return inTelegram ? parseStakeAmount(stakeAsset, entryAmount) : parseEntryAmount(entryAmount);
+  }
+
+  function rankedAmountError(amount: number | null): string | null {
+    if (inTelegram) {
+      const bounds = telegramStakeBounds(stakeAsset);
+      if (amount === null || amount < bounds.min || amount > bounds.max) {
+        return `Ranked entry must be between ${formatStake(bounds.min, stakeAsset)} and ${formatStake(bounds.max, stakeAsset)}.`;
+      }
+      return null;
+    }
+    if (amount === null || amount < rankedMin || amount > rankedMax) {
+      return `Ranked entry must be between ${rhive(rankedMin)} and ${rhive(rankedMax)}.`;
+    }
+    return null;
+  }
+
   async function startDuel(paid: boolean) {
     setNotice(null);
     if (paid && inTelegram && !user?.paymentWallet) {
-      setNotice("Ranked duels need a connected wallet. Open CallDuel in Cherry to pay the entry.");
+      setNotice("Connect a Solana wallet to pay the SOL or USDC entry.");
       return;
     }
     if (paid && !ageOk) {
@@ -428,17 +479,24 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
       return;
     }
     if (paid) await api("/api/age", { method: "POST", body: JSON.stringify({ confirmed: true }) });
-    const amount = paid ? parseEntryAmount(entryAmount) : 0;
-    if (paid && (amount === null || amount < rankedMin || amount > rankedMax)) {
-      setNotice(`Ranked entry must be between ${rhive(rankedMin)} and ${rhive(rankedMax)}.`);
+    const amount = paid ? rankedAmount() : 0;
+    const amountError = paid ? rankedAmountError(amount) : null;
+    if (amountError) {
+      setNotice(amountError);
       return;
     }
     const body = await api<{
       duel: DuelView;
-      payment: { treasury: string; mint?: string; amountRhive: number; baseUnits: string } | null;
+      payment: { treasury: string; mint?: string; amountRhive: number; baseUnits: string; stakeAsset?: "rhive" | "sol" | "usdc"; decimals?: number } | null;
     }>("/api/duels", {
       method: "POST",
-      body: JSON.stringify({ paid, ageConfirmed: ageOk, entryAmountRhive: paid ? amount : 0, gameType: rail === "all" ? "targets" : rail }),
+      body: JSON.stringify({
+        paid,
+        ageConfirmed: ageOk,
+        entryAmountRhive: paid ? amount : 0,
+        stakeAsset: paid && inTelegram ? stakeAsset : "rhive",
+        gameType: rail === "all" ? "targets" : rail,
+      }),
     });
     if (body.payment) {
       setPayNotice(null);
@@ -448,8 +506,9 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
         treasury: body.payment.treasury,
         amountRhive: body.payment.amountRhive,
         mint: body.payment.mint || tokenMint,
-        decimals: tokenDecimals,
+        decimals: body.payment.decimals ?? tokenDecimals,
         baseUnits: body.payment.baseUnits,
+        stakeAsset: body.payment.stakeAsset ?? "rhive",
       });
       adoptDuel(body.duel);
       return;
@@ -464,7 +523,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
   async function findMatch() {
     setNotice(null);
     if (inTelegram && !user?.paymentWallet) {
-      setNotice("Ranked duels need a connected wallet. Open CallDuel in Cherry to pay the entry.");
+      setNotice("Connect a Solana wallet to pay the SOL or USDC entry.");
       return;
     }
     if (!ageOk) {
@@ -472,17 +531,18 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
       return;
     }
     await api("/api/age", { method: "POST", body: JSON.stringify({ confirmed: true }) });
-    const amount = parseEntryAmount(entryAmount);
-    if (amount === null || amount < rankedMin || amount > rankedMax) {
-      setNotice(`Ranked entry must be between ${rhive(rankedMin)} and ${rhive(rankedMax)}.`);
+    const amount = rankedAmount();
+    const amountError = rankedAmountError(amount);
+    if (amountError || amount === null) {
+      setNotice(amountError ?? "Enter a ranked entry.");
       return;
     }
     const body = await api<{
       duel: DuelView;
-      payment: { treasury: string; mint?: string; amountRhive: number; baseUnits: string };
+      payment: { treasury: string; mint?: string; amountRhive: number; baseUnits: string; stakeAsset?: "rhive" | "sol" | "usdc"; decimals?: number };
     }>("/api/duels/match", {
       method: "POST",
-      body: JSON.stringify({ ageConfirmed: true, entryAmountRhive: amount, gameType: rail }),
+      body: JSON.stringify({ ageConfirmed: true, entryAmountRhive: amount, stakeAsset: inTelegram ? stakeAsset : "rhive", gameType: rail }),
     });
     setPayNotice(null);
     setPay({
@@ -491,8 +551,9 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
       treasury: body.payment.treasury,
       amountRhive: body.payment.amountRhive,
       mint: body.payment.mint || tokenMint,
-      decimals: tokenDecimals,
+      decimals: body.payment.decimals ?? tokenDecimals,
       baseUnits: body.payment.baseUnits,
+      stakeAsset: body.payment.stakeAsset ?? "rhive",
     });
     adoptDuel(body.duel);
   }
@@ -542,55 +603,88 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
     if (!pay) return;
     setPaying(true);
     setPayNotice(null);
-    setNotice("Checking your SOL and $RHIVE balances.");
+    const telegramPay = pay.stakeAsset === "sol" || pay.stakeAsset === "usdc";
+    setNotice(telegramPay ? `Checking your ${pay.stakeAsset === "sol" ? "SOL" : "USDC"} balance.` : "Checking your SOL and $RHIVE balances.");
     try {
-      const payerAddress = cherry?.paymentWallet || wallet.publicKey?.toBase58() || user?.paymentWallet;
-      if (!payerAddress) throw new Error("The Cherry wallet is not ready yet.");
+      const payerAddress = telegramPay
+        ? user?.paymentWallet
+        : cherry?.paymentWallet || wallet.publicKey?.toBase58() || user?.paymentWallet;
+      if (!payerAddress) throw new Error(telegramPay ? "Connect a Solana wallet first." : "The Cherry wallet is not ready yet.");
       const latest = await api<{ blockhash: string }>("/api/blockhash");
       const payer = new PublicKey(payerAddress);
+      const payLabel = telegramPay ? formatStake(pay.amountRhive, pay.stakeAsset) : rhive(pay.amountRhive);
       const label = pay.kind === "join"
-        ? `Join ranked duel: pay ${rhive(pay.amountRhive)}`
-        : `Enter ranked duel: pay ${rhive(pay.amountRhive)}`;
-      const mint = new PublicKey(pay.mint);
+        ? `Join ranked duel: pay ${payLabel}`
+        : `Enter ranked duel: pay ${payLabel}`;
       const treasuryOwner = new PublicKey(pay.treasury);
-      const source = getAssociatedTokenAddressSync(mint, payer);
-      const destination = getAssociatedTokenAddressSync(mint, treasuryOwner);
-      const balance = await api<{ lamports: number; tokenAmount: string }>("/api/wallet-balance");
-      const funding = rankedFundingMessage({
-        lamports: balance.lamports,
-        tokenAmount: balance.tokenAmount,
-        baseUnits: pay.baseUnits,
-        entryLabel: rhive(pay.amountRhive),
-      });
-      if (funding) {
-        setPayNotice(funding);
-        setNotice(funding);
-        return;
+      const balance = await api<{ lamports: number; tokenAmount: string }>(
+        telegramPay ? `/api/wallet-balance?asset=${pay.stakeAsset}` : "/api/wallet-balance",
+      );
+      if (telegramPay) {
+        const feeFloor = 10_000;
+        const needsFee = balance.lamports < feeFloor + (pay.stakeAsset === "sol" ? Number(pay.baseUnits) : 0);
+        const needsToken = pay.stakeAsset === "usdc" && BigInt(balance.tokenAmount) < BigInt(pay.baseUnits);
+        const funding = needsFee && needsToken
+          ? `Fund this wallet with SOL and USDC. The ranked entry is ${payLabel}.`
+          : needsFee
+            ? pay.stakeAsset === "sol"
+              ? `Fund this wallet with SOL. The ranked entry is ${payLabel}, plus a small network fee.`
+              : "Fund this wallet with SOL for the network fee."
+            : needsToken
+              ? `Fund this wallet with USDC. The ranked entry is ${payLabel}.`
+              : null;
+        if (funding) {
+          setPayNotice(funding);
+          setNotice(funding);
+          return;
+        }
+      } else {
+        const funding = rankedFundingMessage({
+          lamports: balance.lamports,
+          tokenAmount: balance.tokenAmount,
+          baseUnits: pay.baseUnits,
+          entryLabel: rhive(pay.amountRhive),
+        });
+        if (funding) {
+          setPayNotice(funding);
+          setNotice(funding);
+          return;
+        }
       }
+      const memo = new TransactionInstruction({
+        keys: [],
+        programId: new PublicKey("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"),
+        data: Buffer.from(`callduel:entry:${pay.duelId}`, "utf8"),
+      });
       const build = () => {
-        const ix = withAppReference(
-          createTransferCheckedInstruction(
-            source,
-            mint,
-            destination,
-            payer,
-            BigInt(pay.baseUnits),
-            pay.decimals,
-          ),
-          APP_ID,
+        if (pay.stakeAsset === "sol") {
+          return new Transaction({ feePayer: payer, recentBlockhash: latest.blockhash }).add(
+            SystemProgram.transfer({ fromPubkey: payer, toPubkey: treasuryOwner, lamports: BigInt(pay.baseUnits) }),
+            memo,
+          );
+        }
+        const mint = new PublicKey(pay.stakeAsset === "usdc" ? USDC_MINT : pay.mint);
+        const source = getAssociatedTokenAddressSync(mint, payer);
+        const destination = getAssociatedTokenAddressSync(mint, treasuryOwner);
+        const transfer = createTransferCheckedInstruction(
+          source,
+          mint,
+          destination,
+          payer,
+          BigInt(pay.baseUnits),
+          pay.decimals,
         );
-        return new Transaction({ feePayer: payer, recentBlockhash: latest.blockhash }).add(
-          ix,
-          new TransactionInstruction({
-            keys: [],
-            programId: new PublicKey("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"),
-            data: Buffer.from(`callduel:entry:${pay.duelId}`, "utf8"),
-          }),
-        );
+        const ix = pay.stakeAsset === "rhive" ? withAppReference(transfer, APP_ID) : transfer;
+        return new Transaction({ feePayer: payer, recentBlockhash: latest.blockhash }).add(ix, memo);
       };
       let signature: string;
       try {
-        signature = await withTransactionLabel(label, () => wallet.sendTransaction(build(), connection));
+        signature = telegramPay
+          ? await sendWalletTransaction(build(), async (raw) => {
+              const sent = await connection.sendRawTransaction(raw);
+              return sent;
+            })
+          : await withTransactionLabel(label, () => wallet.sendTransaction(build(), connection));
       } catch (error) {
         const message = walletErrorMessage(error);
         if (message.includes("wallet changed")) {
@@ -807,14 +901,14 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
           </div>
           <div className="border border-white/8 px-3 py-2">
             <p className="text-[10px] tracking-wide text-muted-foreground uppercase">{copy.token}</p>
-            <p className="font-display text-sm font-bold text-lime">${TOKEN_SYMBOL}</p>
-            <p className="num mt-1 break-all text-[11px] text-cyan">{tokenMint}</p>
-            <p className="num mt-1 text-[11px] text-muted-foreground">{tokenDecimals} decimals · Solana</p>
+            <p className="font-display text-sm font-bold text-lime">{inTelegram ? (stakeAsset === "sol" ? "SOL" : "USDC") : `$${TOKEN_SYMBOL}`}</p>
+            <p className="num mt-1 break-all text-[11px] text-cyan">{inTelegram ? (stakeAsset === "usdc" ? USDC_MINT : "Native SOL") : tokenMint}</p>
+            <p className="num mt-1 text-[11px] text-muted-foreground">{inTelegram ? `${stakeDecimals(stakeAsset)} decimals · Solana` : `${tokenDecimals} decimals · Solana`}</p>
           </div>
           <p className="text-sm text-muted-foreground">{copy.limits}</p>
           <p className="text-sm text-muted-foreground">{copy.reports}</p>
           {inTelegram ? (
-            <p className="text-sm text-muted-foreground">Signed in with Telegram. Practice and free duels are open. Ranked entry still needs the Cherry wallet.</p>
+            <p className="text-sm text-muted-foreground">Signed in with Telegram. Practice and free duels are open. Ranked entry is paid in SOL or USDC from a connected wallet.</p>
           ) : !inCherry ? (
             <p className="text-sm text-muted-foreground">{copy.outside}</p>
           ) : null}
@@ -836,7 +930,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
               className={`min-h-11 text-xs font-bold tracking-wide ${mode === "ranked" ? "bg-cyan text-[#041016]" : "text-muted-foreground"}`}
               onClick={() => setMode("ranked")}
             >
-              {copy.rankedMode} · <span className="num">{rhive(Number(entryAmount) || 0)}</span>
+              {copy.rankedMode} · <span className="num">{inTelegram ? formatStake(Number(entryAmount) || 0, stakeAsset) : rhive(Number(entryAmount) || 0)}</span>
             </button>
           </div>
           <div className="flex gap-1.5 overflow-x-auto pb-1">
@@ -865,9 +959,34 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
           </div>
           {mode === "ranked" && (
             <div className="glass flex flex-col gap-2 p-2">
+              {inTelegram && (
+                <div className="grid grid-cols-2 gap-1">
+                  {(["sol", "usdc"] as const).map((asset) => (
+                    <button
+                      key={asset}
+                      type="button"
+                      className={`min-h-11 text-xs font-bold tracking-wide ${stakeAsset === asset ? "bg-cyan text-[#041016]" : "text-cyan"}`}
+                      onClick={() => {
+                        setStakeAsset(asset);
+                        setEntryAmount(String(telegramStakeBounds(asset).fallback));
+                      }}
+                    >
+                      {asset === "sol" ? "SOL" : "USDC"}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {inTelegram && !user?.paymentWallet && (
+                <button type="button" className="glass min-h-11 text-xs font-bold text-cyan" onClick={() => void connectTelegramWallet().catch((error: unknown) => setNotice(error instanceof Error ? error.message : "Could not connect a wallet"))}>
+                  Connect wallet
+                </button>
+              )}
+              {inTelegram && user?.paymentWallet && (
+                <p className="num break-all text-[11px] text-muted-foreground">Wallet {user.paymentWallet}</p>
+              )}
               <p className="text-[10px] font-bold tracking-[0.14em] text-muted-foreground uppercase">Entry amount</p>
               <div className="grid grid-cols-4 gap-1">
-                {RHIVE_PRESETS.filter((preset) => preset >= rankedMin && preset <= rankedMax).map((preset) => (
+                {(inTelegram ? (stakeAsset === "sol" ? SOL_PRESETS : USDC_PRESETS) : RHIVE_PRESETS.filter((preset) => preset >= rankedMin && preset <= rankedMax)).map((preset) => (
                   <button
                     key={preset}
                     type="button"
@@ -886,7 +1005,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
                   value={entryAmount}
                   onChange={(event) => setEntryAmount(event.target.value)}
                 />
-                <span className="text-lime">$RHIVE</span>
+                <span className="text-lime">{inTelegram ? (stakeAsset === "sol" ? "SOL" : "USDC") : "$RHIVE"}</span>
               </label>
             </div>
           )}
@@ -923,7 +1042,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
             </button>
           </div>
           <p className="text-[11px] leading-4 text-muted-foreground">
-            {mode === "ranked" ? `${copy.feeNote} ${paidOpen ? "" : copy.paidClosed}`.trim() : rail === "all" ? "Pick a game, then create a duel or practice." : GAMES[rail].tagline}
+            {mode === "ranked" ? `${inTelegram ? "Each player pays the SOL or USDC entry shown for that duel. The winner receives the pot minus a 10% commission. A tie refunds both entries. SOL also pays the network fee." : copy.feeNote} ${paidOpen ? "" : copy.paidClosed}`.trim() : rail === "all" ? "Pick a game, then create a duel or practice." : GAMES[rail].tagline}
           </p>
           {(mode === "ranked" || open.some((duel) => duel.entryAmountRhive > 0)) && (
             <label className="flex min-h-11 items-center gap-2 text-sm">
@@ -1007,13 +1126,13 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-3 sm:items-center">
           <div className="glass w-full max-w-[400px] p-4">
             <h2 className="font-display text-lg font-bold">{copy.confirmTitle}</h2>
-            <p className="mt-2 text-sm text-muted-foreground">{copy.confirmBody}</p>
+            <p className="mt-2 text-sm text-muted-foreground">{pay.stakeAsset === "rhive" ? copy.confirmBody : "You are paying the entry for this ranked duel. Your wallet will show the same amount before you sign."}</p>
             <ul className="num mt-3 space-y-1 text-sm">
-              <li>You pay {rhive(pay.amountRhive)}</li>
-              <li>Winner receives {rhive(pay.amountRhive * 2 - Math.round(pay.amountRhive * 2 * 0.1 * 1_000_000) / 1_000_000)}</li>
-              <li>Commission kept by CallDuel: {rhive(Math.round(pay.amountRhive * 2 * 0.1 * 1_000_000) / 1_000_000)}</li>
+              <li>You pay {pay.stakeAsset === "rhive" ? rhive(pay.amountRhive) : formatStake(pay.amountRhive, pay.stakeAsset)}</li>
+              <li>Winner receives {pay.stakeAsset === "rhive" ? rhive(pay.amountRhive * 2 - Math.round(pay.amountRhive * 2 * 0.1 * 1_000_000) / 1_000_000) : formatStake(winnerStake(pay.amountRhive, pay.stakeAsset).winner, pay.stakeAsset)}</li>
+              <li>Commission kept by CallDuel: {pay.stakeAsset === "rhive" ? rhive(Math.round(pay.amountRhive * 2 * 0.1 * 1_000_000) / 1_000_000) : formatStake(winnerStake(pay.amountRhive, pay.stakeAsset).commission, pay.stakeAsset)}</li>
             </ul>
-            <p className="mt-2 text-xs text-muted-foreground">You need {rhive(pay.amountRhive)} and a small amount of SOL for the network fee.</p>
+            <p className="mt-2 text-xs text-muted-foreground">{pay.stakeAsset === "sol" ? `You need ${formatStake(pay.amountRhive, "sol")} and a small amount of SOL for the network fee.` : pay.stakeAsset === "usdc" ? `You need ${formatStake(pay.amountRhive, "usdc")} and a small amount of SOL for the network fee.` : `You need ${rhive(pay.amountRhive)} and a small amount of SOL for the network fee.`}</p>
             {payNotice && <p role="status" className="mt-2 text-sm">{payNotice}</p>}
             <div className="mt-4 grid gap-2">
               <button type="button" className="cta-lime min-h-11 text-sm font-bold" disabled={paying} onClick={() => void confirmPay()}>
@@ -1101,7 +1220,7 @@ function MatchCard({
         <span className="min-w-0 flex-1">
           <span className="block truncate text-xs font-semibold">{challenger?.displayName ?? "Challenger"}</span>
           <span className="num block text-[10px] text-muted-foreground">
-            {duel.kind === "ranked" ? rhive(duel.entryAmountRhive) : duel.kind === "practice" ? copy.practice : copy.freeMode} · {duel.gameLabel}
+            {duel.kind === "ranked" ? duelStakeLabel(duel) : duel.kind === "practice" ? copy.practice : copy.freeMode} · {duel.gameLabel}
           </span>
         </span>
         <span className="shrink-0 border border-white/10 px-1.5 py-0.5 text-[9px] font-bold tracking-wide text-cyan">{duel.gameLabel}</span>
@@ -1203,7 +1322,7 @@ function DuelPanel({
     <section className="rise flex flex-col gap-3">
       <Scoreboard duel={duel} copy={copy} youLead={youLead} />
       {duel.kind === "ranked" && (
-        <p className="num text-center text-sm font-bold text-lime">{formatRhive(duel.entryAmountRhive)} entry</p>
+        <p className="num text-center text-sm font-bold text-lime">{duelStakeLabel(duel)} entry</p>
       )}
       {duel.status === "open" && (
         <p className={`num text-center text-3xl font-bold ${urgent ? "shake text-loss" : "text-cyan"}`}>

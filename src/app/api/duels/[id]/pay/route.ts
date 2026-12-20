@@ -1,9 +1,10 @@
 import { duelCard, getDuel, markCreatorPaid, queueOrphanRefund, rankedEntry } from "@/lib/duels";
 import { assertSameOriginWrite, blockedCountryResponse } from "@/lib/http";
-import { rhiveToBaseUnits } from "@/lib/rhive";
+import { verifyRankedPayment } from "@/lib/ranked-pay";
 import { ageAttested, readSession } from "@/lib/session";
-import { rhiveDecimals, verifyEntryPayment } from "@/lib/solana-server";
 import { recordSpend, signatureUsed, spendOwner } from "@/lib/spends";
+import { formatStake } from "@/lib/stake";
+import { duelStakeAsset } from "@/lib/duels";
 
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   const cross = assertSameOriginWrite(request);
@@ -37,20 +38,20 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   if (!owner && (await signatureUsed(body.signature))) {
     return Response.json({ error: "This payment was already used." }, { status: 409 });
   }
-  const problem = await verifyEntryPayment({
+  const checked = await verifyRankedPayment({
+    userKey: session.userKey,
     signature: body.signature,
     payer,
-    amountRhive: amount,
-    duelId: id,
-    notBefore: new Date(duel.created_at),
+    duel,
   });
-  if (problem) return Response.json({ error: problem }, { status: 409 });
+  if ("error" in checked) return Response.json({ error: checked.error }, { status: 409 });
   if (!owner) {
     await recordSpend({
       signature: body.signature,
       userKey: session.userKey,
       wallet: payer,
-      baseUnits: rhiveToBaseUnits(amount, await rhiveDecimals()),
+      baseUnits: checked.baseUnits,
+      stakeAsset: checked.asset,
     });
   }
 
@@ -62,8 +63,9 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       duelId: id,
       wallet: payer,
       amountRhive: amount,
+      stakeAsset: duelStakeAsset(duel),
     });
-    return Response.json({ error: "This duel can no longer take that payment. Your $RHIVE entry is being refunded." }, { status: 409 });
+    return Response.json({ error: `This duel can no longer take that payment. Your ${formatStake(amount, duelStakeAsset(duel))} entry is being refunded.` }, { status: 409 });
   }
   return Response.json({ duel: fresh ? await duelCard(fresh, session.userKey) : null });
 }

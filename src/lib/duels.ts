@@ -4,6 +4,8 @@ import { COMMISSION_BPS, OPEN_DUEL_MS, TARGET_COUNT } from "@/lib/cherry";
 import { MAX_RUN_TAPS, MIN_HIT_GAP_MS, MIN_RUN_MS, POST_FETCH_MIN_MS, TARGETS_PER_WAVE, hitSlot, playerSeed, reactionFloorMs, reactionsLookAutomated, readWaveState, waveTargets } from "@/lib/game";
 import { compareGameScores, gameMeta, parseGameType, type GameType } from "@/lib/games";
 import { findTreasuryTransfer, sendRhiveFromTreasury, treasuryAddress } from "@/lib/solana-server";
+import { parseStakeAsset, winnerStake, type StakeAsset } from "@/lib/stake";
+import { findTelegramTreasuryTransfer, sendTelegramStakeFromTreasury, telegramAsset } from "@/lib/stake-server";
 import type { SessionUser } from "@/lib/session";
 
 export type DuelRow = {
@@ -11,6 +13,7 @@ export type DuelRow = {
   status: string;
   stake_lamports: string | number;
   entry_amount_rhive: string | number;
+  stake_asset: string | null;
   seed: string;
   creator_key: string;
   opponent_key: string | null;
@@ -64,6 +67,10 @@ export function rankedEntry(row: DuelRow): number {
   return Number(row.entry_amount_rhive ?? 0);
 }
 
+export function duelStakeAsset(row: DuelRow): StakeAsset {
+  return parseStakeAsset(row.stake_asset) ?? "rhive";
+}
+
 export function duelKind(row: DuelRow): "practice" | "free" | "ranked" {
   if (row.status === "practice" || row.id.startsWith("p")) return "practice";
   return rankedEntry(row) > 0 || Number(row.stake_lamports) > 0 ? "ranked" : "free";
@@ -75,8 +82,12 @@ function reservationOpen(row: DuelRow, viewer: string) {
 
 export function publicDuel(row: DuelRow, viewer: string) {
   const stake = rankedEntry(row);
-  const pot = stake * 2;
-  const commission = Math.round(pot * COMMISSION_BPS) / 10_000;
+  const asset = duelStakeAsset(row);
+  const split = asset === "rhive"
+    ? { pot: stake * 2, commission: Math.round(stake * 2 * COMMISSION_BPS) / 10_000, winner: stake * 2 - Math.round(stake * 2 * COMMISSION_BPS) / 10_000 }
+    : winnerStake(stake, asset);
+  const pot = split.pot;
+  const commission = split.commission;
   const participant = row.creator_key === viewer || row.opponent_key === viewer;
   const bothScored = row.creator_ms !== null && row.opponent_ms !== null;
   const rankedBlind = duelKind(row) === "ranked" && !bothScored;
@@ -91,9 +102,10 @@ export function publicDuel(row: DuelRow, viewer: string) {
     kind: duelKind(row),
     stakeLamports: Number(row.stake_lamports),
     entryAmountRhive: stake,
+    stakeAsset: duelStakeAsset(row),
     potRhive: pot,
     commissionRhive: commission,
-    winnerRhive: pot - commission,
+    winnerRhive: split.winner,
     seed: null,
     creatorKey: hideCreator ? null : row.creator_key,
     opponentKey: hideOpponent ? null : row.opponent_key,
@@ -217,11 +229,25 @@ async function lockedPay(
 async function payFromTreasury(input: {
   to: string;
   amountRhive: number;
+  asset?: StakeAsset;
   notBefore: Date;
   knownSig: string | null;
   memo: string;
 }): Promise<string> {
   if (input.knownSig) return input.knownSig;
+  const telegram = telegramAsset(input.asset ?? "rhive");
+  if (telegram) {
+    const found = await findTelegramTreasuryTransfer({
+      to: input.to,
+      asset: telegram,
+      amount: input.amountRhive,
+      notBefore: input.notBefore,
+      memo: input.memo,
+      alreadyRecorded: signatureAlreadyPaid,
+    });
+    if (found) return found;
+    return sendTelegramStakeFromTreasury(input.to, telegram, input.amountRhive, input.memo);
+  }
   const found = await findTreasuryTransfer({
     to: input.to,
     amountRhive: input.amountRhive,
@@ -238,8 +264,9 @@ export async function refundOrphanPayments() {
     signature: string;
     wallet: string;
     amount_rhive: string | number;
+    stake_asset: string | null;
     created_at: string;
-  }>(`select signature, wallet, amount_rhive, created_at from orphan_refunds where status = 'pending'`);
+  }>(`select signature, wallet, amount_rhive, stake_asset, created_at from orphan_refunds where status = 'pending'`);
   for (const row of pending) {
     await lockedPay(`orphan:${row.signature}`, async () => {
       const fresh = await sql<{ status: string }>(
@@ -251,6 +278,7 @@ export async function refundOrphanPayments() {
         const sig = await payFromTreasury({
           to: row.wallet,
           amountRhive: Number(row.amount_rhive),
+          asset: parseStakeAsset(row.stake_asset) ?? "rhive",
           notBefore: new Date(row.created_at),
           knownSig: null,
           memo: `callduel:orphan:${row.signature}`,
@@ -271,12 +299,13 @@ export async function queueOrphanRefund(input: {
   duelId: string;
   wallet: string;
   amountRhive: number;
+  stakeAsset?: StakeAsset;
 }) {
   await sql(
-    `insert into orphan_refunds (signature, duel_id, wallet, amount_rhive, status)
-     values ($1, $2, $3, $4, 'pending')
+    `insert into orphan_refunds (signature, duel_id, wallet, amount_rhive, stake_asset, status)
+     values ($1, $2, $3, $4, $5, 'pending')
      on conflict (signature) do nothing`,
-    [input.signature, input.duelId, input.wallet, input.amountRhive],
+    [input.signature, input.duelId, input.wallet, input.amountRhive, input.stakeAsset ?? "rhive"],
   );
   await refundOrphanPayments();
 }
@@ -301,6 +330,7 @@ export async function expireStaleDuels() {
           const sig = await payFromTreasury({
             to: current.creator_wallet,
             amountRhive: stake,
+            asset: duelStakeAsset(current),
             notBefore: new Date(current.created_at),
             knownSig: current.refund_sig,
             memo: settlementMemo(current.id, "entry-refund"),
@@ -360,6 +390,7 @@ export async function expireStaleDuels() {
           const sig = await payFromTreasury({
             to: current.creator_wallet,
             amountRhive: stake,
+            asset: duelStakeAsset(current),
             notBefore: new Date(current.created_at),
             knownSig: current.refund_sig,
             memo: settlementMemo(current.id, "entry-refund"),
@@ -397,15 +428,15 @@ export async function listMine(viewer: string) {
   );
 }
 
-export async function createDuel(user: SessionUser, entryAmountRhive: number, netHash: string | null, gameType: GameType = "targets") {
+export async function createDuel(user: SessionUser, entryAmountRhive: number, netHash: string | null, gameType: GameType = "targets", stakeAsset: StakeAsset = "rhive") {
   const id = randomBytes(8).toString("hex");
   const seed = randomBytes(16).toString("hex");
   const paid = entryAmountRhive > 0;
   const expires = new Date(Date.now() + OPEN_DUEL_MS);
   await sql(
-    `insert into duels (id, status, stake_lamports, entry_amount_rhive, seed, creator_key, creator_wallet, expires_at, creator_net, game_type)
-     values ($1, $2, 0, $3, $4, $5, $6, $7, $8, $9)`,
-    [id, paid ? "awaiting_payment" : "open", entryAmountRhive, seed, user.userKey, user.paymentWallet ?? user.wallet, expires, netHash, gameType],
+    `insert into duels (id, status, stake_lamports, entry_amount_rhive, stake_asset, seed, creator_key, creator_wallet, expires_at, creator_net, game_type)
+     values ($1, $2, 0, $3, $4, $5, $6, $7, $8, $9, $10)`,
+    [id, paid ? "awaiting_payment" : "open", entryAmountRhive, paid ? stakeAsset : "rhive", seed, user.userKey, user.paymentWallet ?? user.wallet, expires, netHash, gameType],
   );
   return getDuel(id);
 }
@@ -459,7 +490,7 @@ async function pairPlayedToday(creatorKey: string, opponentKey: string) {
   return Number(recent[0]?.count ?? 0) >= 1;
 }
 
-export async function reserveRankedMatch(user: SessionUser, entryAmountRhive: number, netHash: string | null, gameType: GameType | "all" = "all") {
+export async function reserveRankedMatch(user: SessionUser, entryAmountRhive: number, netHash: string | null, gameType: GameType | "all" = "all", stakeAsset: StakeAsset = "rhive") {
   await expireStaleDuels();
   if ((await rankedPlayedToday(user.userKey)) >= 8) {
     return { error: "This account already played eight ranked duels today." };
@@ -467,9 +498,10 @@ export async function reserveRankedMatch(user: SessionUser, entryAmountRhive: nu
   const held = await sql<DuelRow>(
     `select * from duels
       where status = 'open' and reserved_by = $1 and reserved_until > now() and entry_amount_rhive = $2
+        and coalesce(stake_asset, 'rhive') = $4
         and ($3 = 'all' or game_type = $3)
       limit 1`,
-    [user.userKey, entryAmountRhive, gameType],
+    [user.userKey, entryAmountRhive, gameType, stakeAsset],
   );
   if (held[0]) return { duel: held[0] };
   if (await rankedBusy(user.userKey)) {
@@ -480,11 +512,12 @@ export async function reserveRankedMatch(user: SessionUser, entryAmountRhive: nu
     `select * from duels
       where status = 'open'
         and entry_amount_rhive = $1
+        and coalesce(stake_asset, 'rhive') = $4
         and creator_key <> $2
         and (reserved_until is null or reserved_until < now() or reserved_by = $2)
         and ($3 = 'all' or game_type = $3)
       order by random()`,
-    [entryAmountRhive, user.userKey, gameType],
+    [entryAmountRhive, user.userKey, gameType, stakeAsset],
   );
   const eligible: DuelRow[] = [];
   for (const duel of candidates) {
@@ -890,8 +923,10 @@ export async function settle(id: string) {
       await sql(`update duels set status = 'done', updated_at = now() where id = $1 and status = 'paying'`, [id]);
       return;
     }
-    const pot = stake * 2;
-    const commission = Math.round(pot * COMMISSION_BPS) / 10_000;
+    const asset = duelStakeAsset(duel);
+    const split = asset === "rhive"
+      ? { winner: stake * 2 - Math.round(stake * 2 * COMMISSION_BPS) / 10_000 }
+      : winnerStake(stake, asset);
     const notBefore = new Date(duel.created_at);
     try {
       if (!duel.winner_key) {
@@ -899,6 +934,7 @@ export async function settle(id: string) {
         const creatorSig = await payFromTreasury({
           to: duel.creator_wallet,
           amountRhive: stake,
+          asset: duelStakeAsset(duel),
           notBefore,
           knownSig: duel.creator_refund_sig,
           memo: settlementMemo(id, "creator-refund"),
@@ -911,6 +947,7 @@ export async function settle(id: string) {
         const opponentSig = await payFromTreasury({
           to: duel.opponent_wallet,
           amountRhive: stake,
+          asset: duelStakeAsset(duel),
           notBefore,
           knownSig: current?.opponent_refund_sig ?? null,
           memo: settlementMemo(id, "opponent-refund"),
@@ -926,7 +963,8 @@ export async function settle(id: string) {
       if (!winnerWallet) throw new Error("Winner wallet missing");
       const sig = await payFromTreasury({
         to: winnerWallet,
-        amountRhive: pot - commission,
+        amountRhive: split.winner,
+        asset,
         notBefore,
         knownSig: duel.payout_sig,
         memo: settlementMemo(id, "payout"),
@@ -960,6 +998,7 @@ export async function cancelOpen(id: string, user: SessionUser) {
       const sig = await payFromTreasury({
         to: duel.creator_wallet,
         amountRhive: stake,
+        asset: duelStakeAsset(duel),
         notBefore: new Date(duel.created_at),
         knownSig: duel.refund_sig,
         memo: settlementMemo(duel.id, "entry-refund"),

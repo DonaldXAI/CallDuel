@@ -22,6 +22,7 @@ export async function GET(request: Request) {
       losses: session.losses,
       bestMs: session.bestMs,
       guest: session.guest,
+      telegram: session.userKey.startsWith("tg:"),
     },
     paidDuelsOpen: Boolean(treasuryAddress()) && !session.guest,
     treasury: treasuryAddress(),

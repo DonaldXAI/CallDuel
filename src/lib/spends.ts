@@ -29,11 +29,34 @@ export async function recordSpend(input: {
   userKey: string;
   wallet: string;
   baseUnits: bigint;
+  stakeAsset?: "rhive" | "sol" | "usdc";
 }) {
+  const asset = input.stakeAsset ?? "rhive";
   await sql(
-    `insert into spends (id, user_key, wallet, lamports, rhive_base_units, signature)
-     values ($1, $2, $3, 0, $4, $5)
+    `insert into spends (id, user_key, wallet, lamports, rhive_base_units, stake_asset, stake_base_units, signature)
+     values ($1, $2, $3, 0, $4, $5, $6, $7)
      on conflict (signature) do nothing`,
-    [input.signature, input.userKey, input.wallet, input.baseUnits.toString(), input.signature],
+    [
+      input.signature,
+      input.userKey,
+      input.wallet,
+      asset === "rhive" ? input.baseUnits.toString() : "0",
+      asset,
+      input.baseUnits.toString(),
+      input.signature,
+    ],
   );
+}
+
+export async function telegramSpendsToday(wallet: string): Promise<Array<{ asset: "sol" | "usdc"; baseUnits: bigint }>> {
+  const rows = await sql<{ stake_asset: string; stake_base_units: string }>(
+    `select stake_asset, stake_base_units::text as stake_base_units from spends
+      where wallet = $1 and stake_asset in ('sol', 'usdc')
+        and created_at >= date_trunc('day', now() at time zone 'utc')`,
+    [wallet],
+  );
+  return rows.flatMap((row) => {
+    if (row.stake_asset !== "sol" && row.stake_asset !== "usdc") return [];
+    return [{ asset: row.stake_asset, baseUnits: BigInt(row.stake_base_units) }];
+  });
 }

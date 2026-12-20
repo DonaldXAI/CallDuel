@@ -2,9 +2,10 @@ import { createDuel, createPractice, duelCard, listMine, listOpenDuels, readGame
 import { sql } from "@/lib/db";
 import { assertSameOriginWrite, blockedCountryResponse, requestAddress } from "@/lib/http";
 import { ageAttested, hashNetwork } from "@/lib/session";
-import { entryAmountError, formatRhive, parseEntryAmount, rankedEntryDefault, rhiveMint, rhiveToBaseUnits } from "@/lib/rhive";
+import { quoteRankedEntry } from "@/lib/ranked-pay";
 import { readSession } from "@/lib/session";
-import { assertDailyWithinLimit, assertEntryWithinLimit, ensureTreasuryReady, rhiveDecimals, treasuryAddress } from "@/lib/solana-server";
+import { isTelegramUser, rankedAssetFor } from "@/lib/stake";
+import { treasuryAddress } from "@/lib/solana-server";
 
 export async function GET(request: Request) {
   const blocked = await blockedCountryResponse(request);
@@ -39,6 +40,7 @@ export async function POST(request: Request) {
     paid?: boolean;
     ageConfirmed?: boolean;
     entryAmountRhive?: number;
+    stakeAsset?: string;
     gameType?: string;
   };
 
@@ -52,6 +54,7 @@ export async function POST(request: Request) {
 
   const paid = Boolean(body.paid);
   let entryAmount = 0;
+  let quote: Awaited<ReturnType<typeof quoteRankedEntry>> | null = null;
   if (paid) {
     const played = await sql<{ count: string }>(
       `select count(*)::text as count from duels
@@ -75,45 +78,47 @@ export async function POST(request: Request) {
       return Response.json({ error: "Finish or cancel your current ranked duel before starting another." }, { status: 409 });
     }
     if (session.guest || !session.paymentWallet) {
-      return Response.json({ error: "Ranked duels need a connected wallet. Open CallDuel in Cherry to pay the entry." }, { status: 403 });
+      const error = isTelegramUser(session.userKey)
+        ? "Connect a Solana wallet to pay the SOL or USDC entry."
+        : "Ranked duels need a connected wallet. Open CallDuel in Cherry to pay the entry.";
+      return Response.json({ error }, { status: 403 });
     }
     if (!body.ageConfirmed || !ageAttested(session)) {
       return Response.json({ error: "Confirm you are 18 or older before a paid duel." }, { status: 403 });
     }
+    const asset = rankedAssetFor(session.userKey, body.stakeAsset);
+    if (typeof asset !== "string") return Response.json({ error: asset.error }, { status: 403 });
     if (!treasuryAddress()) {
       return Response.json({ error: "Paid duels are not open yet. Practice and free duels still are." }, { status: 409 });
     }
-    entryAmount = parseEntryAmount(body.entryAmountRhive ?? rankedEntryDefault()) ?? 0;
-    const amountError = entryAmountError(entryAmount || null);
-    if (amountError) return Response.json({ error: amountError }, { status: 400 });
-    const limitError = await assertEntryWithinLimit(entryAmount);
-    if (limitError) return Response.json({ error: limitError }, { status: 409 });
-    const treasuryError = await ensureTreasuryReady();
-    if (treasuryError) return Response.json({ error: treasuryError }, { status: 409 });
-
-    const decimals = await rhiveDecimals();
-    const spent = await sql<{ total: string }>(
-      `select coalesce(sum(rhive_base_units), 0)::text as total from spends
-        where wallet = $1 and created_at >= date_trunc('day', now() at time zone 'utc')`,
-      [session.paymentWallet],
-    );
-    const nextSpend = Number(spent[0]?.total ?? 0) / 10 ** decimals + entryAmount;
-    const dailyError = await assertDailyWithinLimit(nextSpend);
-    if (dailyError) {
-      return Response.json({ error: dailyError }, { status: 409 });
-    }
+    quote = await quoteRankedEntry({
+      userKey: session.userKey,
+      wallet: session.paymentWallet,
+      requestedAsset: body.stakeAsset,
+      requestedAmount: body.entryAmountRhive,
+    });
+    if ("error" in quote) return Response.json({ error: quote.error }, { status: quote.status });
+    entryAmount = quote.amount;
   }
 
-  const duel = await createDuel(session, paid ? entryAmount : 0, paid ? await hashNetwork(requestAddress(request)) : null, gameType);
+  const duel = await createDuel(
+    session,
+    paid ? entryAmount : 0,
+    paid ? await hashNetwork(requestAddress(request)) : null,
+    gameType,
+    quote && !("error" in quote) ? quote.asset : "rhive",
+  );
   return Response.json({
     duel: duel ? await duelCard(duel, session.userKey) : null,
-    payment: paid
+    payment: paid && quote && !("error" in quote)
       ? {
           treasury: treasuryAddress(),
-          mint: rhiveMint(),
-          amountRhive: entryAmount,
-          baseUnits: rhiveToBaseUnits(entryAmount, await rhiveDecimals()).toString(),
-          label: `Enter ranked duel: pay ${formatRhive(entryAmount)}`,
+          mint: quote.mint,
+          stakeAsset: quote.asset,
+          amountRhive: quote.amount,
+          decimals: quote.decimals,
+          baseUnits: quote.baseUnits,
+          label: quote.label,
         }
       : null,
   });

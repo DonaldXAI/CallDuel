@@ -1,10 +1,10 @@
-import { duelCard, getDuel, joinDuel, queueOrphanRefund, rankedEntry } from "@/lib/duels";
+import { duelCard, duelStakeAsset, getDuel, joinDuel, queueOrphanRefund, rankedEntry } from "@/lib/duels";
 import { assertSameOriginWrite, blockedCountryResponse, requestAddress } from "@/lib/http";
 import { ageAttested, hashNetwork } from "@/lib/session";
-import { rhiveToBaseUnits } from "@/lib/rhive";
+import { quoteRankedEntry, verifyRankedPayment } from "@/lib/ranked-pay";
 import { readSession } from "@/lib/session";
-import { assertDailyWithinLimit, assertEntryWithinLimit, rhiveDecimals, verifyEntryPayment } from "@/lib/solana-server";
 import { recordSpend, signatureUsed, spendOwner } from "@/lib/spends";
+import { formatStake } from "@/lib/stake";
 import { sql } from "@/lib/db";
 
 async function orphanQueued(signature: string) {
@@ -34,7 +34,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     if (!reserved) {
       return Response.json({ error: "Ranked duels are matched automatically. Use Find match." }, { status: 409 });
     }
-    if (session.guest) return Response.json({ error: "Paid duels open inside Cherry." }, { status: 403 });
+    if (session.guest) return Response.json({ error: "Paid duels need a signed-in wallet." }, { status: 403 });
     if (!body.ageConfirmed || !ageAttested(session)) {
       return Response.json({ error: "Confirm you are 18 or older before a paid duel." }, { status: 403 });
     }
@@ -46,7 +46,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       return Response.json({ duel: await duelCard(duel, session.userKey) });
     }
     if (await orphanQueued(body.signature)) {
-      return Response.json({ error: "That duel is no longer open. Your $RHIVE entry is being refunded." }, { status: 409 });
+      return Response.json({ error: `That duel is no longer open. Your ${formatStake(stake, duelStakeAsset(duel))} entry is being refunded.` }, { status: 409 });
     }
 
     const owner = await spendOwner(body.signature);
@@ -56,35 +56,29 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     if (!owner && (await signatureUsed(body.signature))) {
       return Response.json({ error: "This payment was already used." }, { status: 409 });
     }
-    const decimals = await rhiveDecimals();
     if (!owner) {
-      const spent = await sql<{ total: string }>(
-        `select coalesce(sum(rhive_base_units), 0)::text as total from spends
-          where wallet = $1 and created_at >= date_trunc('day', now() at time zone 'utc')`,
-        [payer],
-      );
-      const entryError = await assertEntryWithinLimit(stake);
-      if (entryError) return Response.json({ error: entryError }, { status: 409 });
-      const nextSpend = Number(spent[0]?.total ?? 0) / 10 ** decimals + stake;
-      const dailyError = await assertDailyWithinLimit(nextSpend);
-      if (dailyError) {
-        return Response.json({ error: dailyError }, { status: 409 });
-      }
+      const quote = await quoteRankedEntry({
+        userKey: session.userKey,
+        wallet: payer,
+        requestedAsset: duelStakeAsset(duel),
+        requestedAmount: stake,
+      });
+      if ("error" in quote) return Response.json({ error: quote.error }, { status: quote.status });
     }
-    const problem = await verifyEntryPayment({
+    const checked = await verifyRankedPayment({
+      userKey: session.userKey,
       signature: body.signature,
       payer,
-      amountRhive: stake,
-      duelId: id,
-      notBefore: new Date(duel.created_at),
+      duel,
     });
-    if (problem) return Response.json({ error: problem }, { status: 409 });
+    if ("error" in checked) return Response.json({ error: checked.error }, { status: 409 });
     if (!owner) {
       await recordSpend({
         signature: body.signature,
         userKey: session.userKey,
         wallet: payer,
-        baseUnits: rhiveToBaseUnits(stake, decimals),
+        baseUnits: checked.baseUnits,
+        stakeAsset: checked.asset,
       });
     }
     signature = body.signature;
@@ -104,9 +98,10 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
           duelId: id,
           wallet: payer,
           amountRhive: stake,
+          stakeAsset: duelStakeAsset(fresh ?? duel),
         });
       }
-      return Response.json({ error: "That duel is no longer open. Your $RHIVE entry is being refunded." }, { status: 409 });
+      return Response.json({ error: `That duel is no longer open. Your ${formatStake(stake, duelStakeAsset(duel))} entry is being refunded.` }, { status: 409 });
     }
     return Response.json({ error: result.error }, { status: 409 });
   }
