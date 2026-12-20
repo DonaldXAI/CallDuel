@@ -115,6 +115,7 @@ export function publicDuel(row: DuelRow, viewer: string) {
     opponentHits: hideOpponent || spectatorBlind || (scoreBlind && row.opponent_key !== viewer) ? null : row.opponent_hits,
     winnerKey: rankedBlind || spectatorBlind || scoreBlind ? null : row.winner_key,
     youAreCreator: row.creator_key === viewer,
+    youReserved: reservationOpen(row, viewer),
     participating: participant,
     yourMs: row.creator_key === viewer ? row.creator_ms : row.opponent_key === viewer ? row.opponent_ms : null,
     theirMs: hideRivalScore ? null : row.creator_key === viewer ? row.opponent_ms : row.opponent_key === viewer ? row.creator_ms : null,
@@ -312,6 +313,8 @@ export async function queueOrphanRefund(input: {
 
 export async function expireStaleDuels() {
   await refundOrphanPayments();
+  const { maintainTelegramDeposits } = await import("@/lib/telegram-deposit");
+  await maintainTelegramDeposits();
   const unpaid = await sql<DuelRow>(
     `select * from duels
       where status = 'awaiting_payment' and expires_at is not null and expires_at < now()`,
@@ -438,6 +441,7 @@ export async function listMine(viewer: string) {
   return sql<DuelRow>(
     `select * from duels
       where creator_key = $1 or opponent_key = $1
+         or (reserved_by = $1 and reserved_until > now() and status = 'open')
       order by created_at desc
       limit 12`,
     [viewer],
@@ -928,6 +932,8 @@ export async function submitScore(id: string, user: SessionUser, ms: number) {
 }
 
 export async function settle(id: string) {
+  const { sweepOpenDeposits } = await import("@/lib/telegram-deposit");
+  await sweepOpenDeposits();
   await withDuelLock(id, async () => {
     await assignWinner(id);
     const pending = await getDuel(id);

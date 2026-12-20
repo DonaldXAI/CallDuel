@@ -113,7 +113,7 @@ export async function POST(request: Request) {
     duel: duel ? await duelCard(duel, session.userKey) : null,
     payment: paid && quote && !("error" in quote) && duel
       ? quote.asset === "sol"
-        ? await telegramDepositQuote(duel.id, quote.amount, "creator")
+        ? await telegramDepositQuote(duel.id, quote.amount, "creator", session.userKey)
         : {
             treasury: treasuryAddress(),
             mint: quote.mint,

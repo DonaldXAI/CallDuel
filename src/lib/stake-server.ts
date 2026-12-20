@@ -1,4 +1,5 @@
 import {
+  Keypair,
   PublicKey,
   SystemProgram,
   Transaction,
@@ -283,14 +284,72 @@ export function solDepositMemo(duelId: string, role: "creator" | "opponent") {
   return `callduel:entry:${duelId}:${role}`;
 }
 
-export function solPayUrl(treasury: string, amount: number, memo: string) {
+export function solPayUrl(address: string, amount: number, memo?: string) {
   const params = new URLSearchParams({
     amount: String(amount),
-    memo,
     label: "CallDuel",
     message: "Ranked duel entry",
   });
-  return `solana:${treasury}?${params.toString()}`;
+  if (memo) params.set("memo", memo);
+  return `solana:${address}?${params.toString()}`;
+}
+
+export async function readSolDeposit(address: string, amount: number, notBefore: Date): Promise<{ signature: string; payer: string; lamports: number } | null> {
+  const conn = connection();
+  const owner = new PublicKey(address);
+  const expected = stakeBaseUnits("sol", amount);
+  const lamports = await conn.getBalance(owner, "confirmed");
+  if (BigInt(lamports) < expected) return null;
+  const signatures = await conn.getSignaturesForAddress(owner, { limit: 20 }, "confirmed");
+  const minTime = Math.floor(notBefore.getTime() / 1000) - 60;
+  for (const row of signatures) {
+    if (row.err || (row.blockTime != null && row.blockTime < minTime)) continue;
+    const tx = await conn.getTransaction(row.signature, {
+      commitment: "confirmed",
+      maxSupportedTransactionVersion: 0,
+    });
+    if (!tx?.meta || tx.meta.err) continue;
+    const keys = accountKeys(tx as never);
+    const depositIndex = keys.indexOf(address);
+    const payer = keys[0];
+    if (depositIndex < 0 || !payer || payer === address) continue;
+    const received = BigInt(tx.meta.postBalances[depositIndex] ?? 0) - BigInt(tx.meta.preBalances[depositIndex] ?? 0);
+    if (received < expected) continue;
+    return { signature: row.signature, payer, lamports };
+  }
+  return null;
+}
+
+export async function sweepSolDeposit(secretKey: Uint8Array): Promise<string | null> {
+  const treasury = treasuryAddress();
+  if (!treasury) throw new Error("Paid duels are not open yet.");
+  const conn = connection();
+  const deposit = Keypair.fromSecretKey(secretKey);
+  const lamports = await conn.getBalance(deposit.publicKey, "confirmed");
+  const fee = 5_000;
+  if (lamports <= fee) return null;
+  const tx = new Transaction().add(SystemProgram.transfer({
+    fromPubkey: deposit.publicKey,
+    toPubkey: new PublicKey(treasury),
+    lamports: lamports - fee,
+  }));
+  return sendAndConfirmTransaction(conn, tx, [deposit], { commitment: "confirmed" });
+}
+
+export async function refundSolDeposit(secretKey: Uint8Array, payer: string, amount: number): Promise<string> {
+  const conn = connection();
+  const deposit = Keypair.fromSecretKey(secretKey);
+  const expected = stakeBaseUnits("sol", amount);
+  const lamports = await conn.getBalance(deposit.publicKey, "confirmed");
+  const fee = 5_000;
+  const send = BigInt(lamports - fee) < expected ? BigInt(Math.max(lamports - fee, 0)) : expected;
+  if (send <= BigInt(0)) throw new Error("The deposit wallet has no SOL to refund.");
+  const tx = new Transaction().add(SystemProgram.transfer({
+    fromPubkey: deposit.publicKey,
+    toPubkey: new PublicKey(payer),
+    lamports: send,
+  }));
+  return sendAndConfirmTransaction(conn, tx, [deposit], { commitment: "confirmed" });
 }
 
 export async function findSolEntryDeposit(input: {

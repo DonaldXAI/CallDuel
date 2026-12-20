@@ -28,7 +28,7 @@ export async function GET(request: Request) {
       telegram,
     },
     paidDuelsOpen: Boolean(treasuryAddress()) && !session.guest,
-    treasury: treasuryAddress(),
+    treasury: telegram ? null : treasuryAddress(),
     ranked: telegram
       ? { defaultEntry: sol.fallback, minEntry: sol.min, maxEntry: sol.max }
       : {

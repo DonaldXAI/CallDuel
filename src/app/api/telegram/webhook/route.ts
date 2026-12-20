@@ -1,0 +1,13 @@
+import { ensureTelegramBot, handleTelegramUpdate, telegramWebhookSecretValid } from "@/lib/telegram-bot";
+
+export async function POST(request: Request) {
+  if (!telegramWebhookSecretValid(request.headers.get("x-telegram-bot-api-secret-token"))) {
+    return Response.json({ error: "Webhook rejected" }, { status: 401 });
+  }
+  await ensureTelegramBot();
+  const update = await request.json().catch(() => null);
+  if (update && typeof update === "object") {
+    await handleTelegramUpdate(update as { message?: { chat?: { id?: number }; text?: string } });
+  }
+  return Response.json({ ok: true });
+}

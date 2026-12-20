@@ -20,6 +20,10 @@ export type SessionUser = {
 
 const secretCache = globalThis as unknown as { sessionSecret?: Promise<string> };
 
+export async function sessionSecret(): Promise<string> {
+  return secret();
+}
+
 async function secret(): Promise<string> {
   const fromEnv = process.env.SESSION_SECRET?.trim();
   if (fromEnv) return fromEnv;

@@ -4,7 +4,7 @@ CallDuel is a skill arcade. The default game is the ten-target duel, and the Are
 
 The Cherry token is $RHIVE (RaidHive), mint `63F3fcfyxN29bunho5QgB1vWpkwCCRQs2ToFYhwbjupx`, with 6 decimals on Solana. Cherry ranked entries, payouts, and refunds transfer $RHIVE. Telegram ranked entries, payouts, and refunds transfer SOL. The treasury wallet needs SOL for network fees and token-account rent.
 
-The app is built to open inside Cherry or Telegram. Tapping Launch App in Cherry signs the player in from the Cherry launch token and connects their wallet. Inside Cherry, CallDuel has no profile header, no login screen, and no wallet-connect button. Inside Telegram, ranked play shows a deposit address and QR code. The player sends the exact SOL amount with the memo, and the app detects that deposit. CallDuel never asks for a recovery phrase, private key, wallet password, or one-time code.
+The app is built to open inside Cherry or Telegram. Tapping Launch App in Cherry signs the player in from the Cherry launch token and connects their wallet. Inside Cherry, CallDuel has no profile header, no login screen, and no wallet-connect button. Inside Telegram, the bot asks the player to tap Start, then opens that player's own CallDuel screen. Ranked play shows a duel deposit address and QR code only after the player starts or joins a duel. The player sends the exact SOL amount to that address, and the app detects the deposit. CallDuel never asks for a recovery phrase, private key, wallet password, or one-time code.
 
 ## Run locally
 
@@ -33,11 +33,13 @@ env -u DATABASE_URL npm start -- -H 127.0.0.1 -p 43147
 
 - Mini App: `https://t.me/CallDuelBot/CallDuel`
 - The Mini App URL in BotFather must be `https://callduel1.vercel.app`.
+- Visiting `@CallDuelBot` and sending `/start` replies with a Start button. The chat menu button is also Start. Both open the Mini App.
+- The production host registers the bot webhook at `https://callduel1.vercel.app/api/telegram/webhook` when `/api/access` runs and `TELEGRAM_BOT_TOKEN` is set.
 - HTML responses also allow Telegram to frame the app: `https://web.telegram.org`, `https://webk.telegram.org`, `https://webz.telegram.org`, and `https://telegram.org`.
-- The Telegram WebApp SDK loads in the browser only. Inside Telegram the app calls `ready()` and `expand()`, then `POST /api/telegram/auth` verifies `Telegram.WebApp.initData` with `TELEGRAM_BOT_TOKEN` and keys the account by `tg:<telegram user id>`.
+- The Telegram WebApp SDK loads in the browser only. Inside Telegram the app calls `ready()` and `expand()`, then `POST /api/telegram/auth` verifies `Telegram.WebApp.initData` with `TELEGRAM_BOT_TOKEN` and keys the account by `tg:<telegram user id>`. Each Telegram player gets their own signed-in screen.
 - A duel share opens `https://t.me/CallDuelBot/CallDuel?startapp=duel_<duel id>`. That start parameter opens the duel. Any other launch opens the lobby.
-- Ranked entry in Telegram is SOL. Cherry ranked entry stays $RHIVE. Telegram players only see Telegram duels and the SOL leaderboard. Cherry players only see Cherry duels and the $RHIVE leaderboard.
-- Practice and free duels work from a Telegram sign-in. Ranked play shows a deposit address, memo, and QR code. The player sends the exact SOL amount with that memo. The paying wallet receives the refund or the prize.
+- Ranked entry in Telegram is SOL. Cherry ranked entry stays $RHIVE. Telegram players only see Telegram duels and the SOL leaderboard. Cherry players only see Cherry duels and the $RHIVE leaderboard. Telegram screens do not show a deposit address in the lobby.
+- Practice and free duels work from a Telegram sign-in. After a player starts or joins a ranked duel, CallDuel shows that duel’s deposit address and QR code. The player sends the exact SOL amount to that address. The deposit is swept to the treasury, and the paying wallet receives the refund or the prize. The winner still receives the pot minus a 10% commission, and a tie still refunds both deposits.
 
 Set `TELEGRAM_BOT_TOKEN` on the Vercel project, then redeploy. Do not put the token in the client or in the repository.
 
