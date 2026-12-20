@@ -6,9 +6,20 @@ import {
   MEMORY_PENALTY_MS,
   MEMORY_ROUNDS,
   MEMORY_SHOW_MS,
+  ANSWER_FLOOR_MS,
+  LANE_GRACE_MS,
+  LANE_TRAVEL_MS,
+  MIN_MATH_MS,
+  MIN_MEMORY_MS,
   MIN_NUMBER_SPRINT_MS,
+  MIN_ODD_MS,
+  MIN_SEQUENCE_MS,
+  MIN_STROOP_MS,
   NUMBER_SPRINT_MAX,
+  SPRINT_TAP_GAP_MS,
   REACTION_FALSE_START_MS,
+  REACTION_FAST_ROUNDS,
+  REACTION_MIN_MS,
   REACTION_ROUNDS,
   STOP_TIMER_ROUNDS,
   LANE_MS,
@@ -42,11 +53,11 @@ import { getDuel, startRun, submitScore, type DuelRow } from "@/lib/duels";
 import type { SessionUser } from "@/lib/session";
 
 type ReactionState = { round: number; scores: number[]; goAt: number };
-type SprintState = { next: number };
+type SprintState = { next: number; lastTapAt?: number };
 type TimerState = { round: number; deltas: number[]; roundStartedAt: number };
 type MemoryState = { round: number; showUntil: number; found: number[]; misses: number; penaltyMs: number };
-type StroopState = { round: number; penaltyMs: number };
-type MathState = { round: number; penaltyMs: number };
+type StroopState = { round: number; penaltyMs: number; openAt?: number };
+type MathState = { round: number; penaltyMs: number; openAt?: number };
 type SequenceState = { round: number; step: number; misses: number; penaltyMs: number; showUntil: number };
 type OddState = { round: number; penaltyMs: number; openAt: number };
 type LaneMove = { at: number; lane: number };
@@ -113,7 +124,7 @@ async function savePlay(duel: DuelRow, userKey: string, previous: string | null,
 function reactionView(seed: string, state: ReactionState, done = false, score: number | null = null): PlayView {
   return {
     gameType: "reaction",
-    seed,
+    seed: "",
     round: state.round,
     delayMs: Math.max(0, state.goAt - Date.now()),
     targetMs: 0,
@@ -128,7 +139,7 @@ function reactionView(seed: string, state: ReactionState, done = false, score: n
 function sprintView(seed: string, state: SprintState, done = false, score: number | null = null): PlayView {
   return {
     gameType: "number_sprint",
-    seed,
+    seed: "",
     round: 0,
     delayMs: 0,
     targetMs: 0,
@@ -143,7 +154,7 @@ function sprintView(seed: string, state: SprintState, done = false, score: numbe
 function timerView(seed: string, state: TimerState, done = false, score: number | null = null): PlayView {
   return {
     gameType: "stop_timer",
-    seed,
+    seed: "",
     round: state.round,
     delayMs: 0,
     targetMs: stopTimerTargetMs(seed, state.round),
@@ -155,7 +166,26 @@ function timerView(seed: string, state: TimerState, done = false, score: number 
   };
 }
 
+function elapsedMs(duel: DuelRow, userKey: string): number {
+  const started = startedAt(duel, userKey);
+  return started ? Date.now() - new Date(started).getTime() : 0;
+}
+
+function finishFloor(gameType: string): number {
+  if (gameType === "stroop") return MIN_STROOP_MS;
+  if (gameType === "math_blitz") return MIN_MATH_MS;
+  if (gameType === "memory_grid") return MIN_MEMORY_MS;
+  if (gameType === "sequence") return MIN_SEQUENCE_MS;
+  if (gameType === "odd_one_out") return MIN_ODD_MS;
+  if (gameType === "number_sprint") return MIN_NUMBER_SPRINT_MS;
+  return 0;
+}
+
 async function finishArcade(duel: DuelRow, user: SessionUser, score: number) {
+  const floor = finishFloor(duel.game_type || "targets");
+  if (floor > 0 && elapsedMs(duel, user.userKey) < floor) {
+    return { error: "The run finished faster than the server timing allows." };
+  }
   const finished = await submitScore(duel.id, user, score);
   if ("error" in finished && finished.error) return { error: finished.error };
   return { done: true, score, duel: finished.duel ?? null };
@@ -190,7 +220,7 @@ export async function startArcade(id: string, user: SessionUser) {
     const next: ReactionState = { round: 0, scores: [], goAt: Date.now() + reactionDelayMs(fresh.seed, 0) };
     state = JSON.stringify(next);
   } else if (gameType === "number_sprint") {
-    state = JSON.stringify({ next: 1 } satisfies SprintState);
+    state = JSON.stringify({ next: 1, lastTapAt: 0 } satisfies SprintState);
   } else if (gameType === "stop_timer") {
     const next: TimerState = { round: 0, deltas: [], roundStartedAt: Date.now() };
     state = JSON.stringify(next);
@@ -198,9 +228,9 @@ export async function startArcade(id: string, user: SessionUser) {
     const next: MemoryState = { round: 0, showUntil: Date.now() + MEMORY_SHOW_MS, found: [], misses: 0, penaltyMs: 0 };
     state = JSON.stringify(next);
   } else if (gameType === "stroop") {
-    state = JSON.stringify({ round: 0, penaltyMs: 0 } satisfies StroopState);
+    state = JSON.stringify({ round: 0, penaltyMs: 0, openAt: Date.now() } satisfies StroopState);
   } else if (gameType === "math_blitz") {
-    state = JSON.stringify({ round: 0, penaltyMs: 0 } satisfies MathState);
+    state = JSON.stringify({ round: 0, penaltyMs: 0, openAt: Date.now() } satisfies MathState);
   } else if (gameType === "sequence") {
     const next: SequenceState = {
       round: 0,
@@ -360,9 +390,25 @@ function laneView(duel: DuelRow, userKey: string, state: LaneState, done = false
     points: state.score,
     elapsedMs: laneElapsed(duel, userKey),
     durationMs: LANE_MS,
-    obstacles: laneObstacles(duel.seed),
+    obstacles: visibleLaneObstacles(duel.seed, laneElapsed(duel, userKey)),
     hit,
   };
+}
+
+function visibleLaneObstacles(seed: string, elapsed: number): LaneObstacle[] {
+  return laneObstacles(seed).filter((obstacle) => obstacle.at - elapsed <= LANE_TRAVEL_MS + 700 && obstacle.at >= elapsed - 250);
+}
+
+function rememberLaneMove(moves: LaneMove[], elapsed: number, lane: number): LaneMove[] {
+  const next = [...moves, { at: elapsed, lane }];
+  if (next.length <= 120) return next;
+  const kept = next.slice(-100);
+  let prior = 0;
+  for (const move of next) {
+    if (move.at < (kept[0]?.at ?? 0)) prior = move.lane;
+    else break;
+  }
+  return [{ at: Math.max(0, (kept[0]?.at ?? 1) - 1), lane: prior }, ...kept];
 }
 
 function laneAt(state: LaneState, at: number): number {
@@ -378,12 +424,12 @@ function resolveLane(seed: string, state: LaneState, elapsed: number, force = fa
   const obstacles = laneObstacles(seed);
   let next = state;
   let hit = false;
-  const readyUntil = force ? elapsed : elapsed - 160;
+  const readyUntil = force ? elapsed : elapsed - LANE_GRACE_MS;
   while (next.resolved < obstacles.length && next.shields > 0) {
     const obstacle = obstacles[next.resolved];
     if (!obstacle || obstacle.at > readyUntil || obstacle.at > LANE_MS) break;
-    const judgedAt = Math.min(elapsed, obstacle.at + 160);
-    const collided = laneAt(next, obstacle.at) === obstacle.lane && laneAt(next, judgedAt) === obstacle.lane;
+    const judgedAt = obstacle.at + LANE_GRACE_MS;
+    const collided = laneAt(next, judgedAt) === obstacle.lane;
     next = {
       ...next,
       resolved: next.resolved + 1,
@@ -475,6 +521,7 @@ async function playMemory(duel: DuelRow, user: SessionUser, previous: string, va
 async function playStroop(duel: DuelRow, user: SessionUser, previous: string, value?: number) {
   const state = JSON.parse(previous) as StroopState;
   if (!Number.isInteger(value) || value === undefined || value < 0 || value >= STROOP_COLORS.length) return { error: "Tap an ink color." };
+  if (Date.now() < (state.openAt ?? 0) + ANSWER_FLOOR_MS) return { play: stroopView(duel.seed, state), ignored: true };
   const round = stroopRound(duel.seed, state.round);
   const correct = STROOP_COLORS[value] === round.ink;
   const penaltyMs = correct ? state.penaltyMs : state.penaltyMs + STROOP_PENALTY_MS;
@@ -483,7 +530,7 @@ async function playStroop(duel: DuelRow, user: SessionUser, previous: string, va
     const score = adjustedScore(duel, user.userKey, penaltyMs);
     return advanceOrFinish(duel, user, previous, previous, true, score, stroopView(duel.seed, { round: STROOP_ROUNDS, penaltyMs }, true, score));
   }
-  const next = { round: nextRound, penaltyMs };
+  const next = { round: nextRound, penaltyMs, openAt: Date.now() };
   const saved = await savePlay(duel, user.userKey, previous, JSON.stringify(next));
   if (!saved) return { error: "That tap arrived out of order. Try again." };
   return { play: stroopView(duel.seed, next), wrong: !correct };
@@ -493,6 +540,7 @@ async function playMath(duel: DuelRow, user: SessionUser, previous: string, valu
   const state = JSON.parse(previous) as MathState;
   const question = mathQuestion(duel.seed, state.round);
   if (!Number.isInteger(value) || value === undefined || !question.choices.includes(value)) return { error: "Tap one of the answers." };
+  if (Date.now() < (state.openAt ?? 0) + ANSWER_FLOOR_MS) return { play: mathView(duel.seed, state), ignored: true };
   const correct = value === question.answer;
   const penaltyMs = correct ? state.penaltyMs : state.penaltyMs + MATH_PENALTY_MS;
   const nextRound = state.round + 1;
@@ -500,7 +548,7 @@ async function playMath(duel: DuelRow, user: SessionUser, previous: string, valu
     const score = adjustedScore(duel, user.userKey, penaltyMs);
     return advanceOrFinish(duel, user, previous, previous, true, score, mathView(duel.seed, { round: MATH_ROUNDS, penaltyMs }, true, score));
   }
-  const next = { round: nextRound, penaltyMs };
+  const next = { round: nextRound, penaltyMs, openAt: Date.now() };
   const saved = await savePlay(duel, user.userKey, previous, JSON.stringify(next));
   if (!saved) return { error: "That tap arrived out of order. Try again." };
   return { play: mathView(duel.seed, next), wrong: !correct };
@@ -611,12 +659,13 @@ async function playLane(duel: DuelRow, user: SessionUser, previous: string, acti
   const state = JSON.parse(previous) as LaneState;
   const elapsed = laneElapsed(duel, user.userKey);
   let lane = state.lane;
-  if (action === "left" || value === 0) lane = 0;
-  else if (action === "right" || value === 1) lane = 1;
+  if (action === "sync") lane = state.lane;
+  else if (action === "left" || (action === undefined && value === 0)) lane = 0;
+  else if (action === "right" || (action === undefined && value === 1)) lane = 1;
   else if (action === "toggle") lane = state.lane === 0 ? 1 : 0;
-  else if (action !== "sync" && action !== undefined) return { error: "Tap a lane." };
+  else if (action !== undefined || value !== undefined) return { error: "Tap a lane." };
 
-  const moves = lane === state.lane ? state.moves : [...state.moves, { at: elapsed, lane }].slice(-80);
+  const moves = lane === state.lane ? state.moves : rememberLaneMove(state.moves, elapsed, lane);
   const moved: LaneState = { ...state, lane, moves };
   const resolved = resolveLane(duel.seed, moved, elapsed, elapsed >= LANE_MS);
   const finished = resolved.state.shields <= 0 || elapsed >= LANE_MS;
@@ -641,12 +690,18 @@ async function playLane(duel: DuelRow, user: SessionUser, previous: string, acti
 async function playReaction(duel: DuelRow, user: SessionUser, previous: string, action?: string) {
   if (action !== "tap") return { error: "Tap when the target appears." };
   const state = JSON.parse(previous) as ReactionState;
+  if (state.scores.length >= REACTION_ROUNDS) return { error: "The reaction time is not plausible." };
   const now = Date.now();
   const score = now < state.goAt ? REACTION_FALSE_START_MS : Math.max(0, now - state.goAt);
   const scores = [...state.scores, score];
   if (scores.length >= REACTION_ROUNDS) {
     const average = Math.round(scores.reduce((sum, value) => sum + value, 0) / scores.length);
-    if (average < 80) return { error: "The reaction time is not plausible." };
+    const fastRounds = scores.filter((value) => value < REACTION_MIN_MS).length;
+    if (average < REACTION_MIN_MS || fastRounds >= REACTION_FAST_ROUNDS) {
+      const locked = JSON.stringify({ ...state, scores, round: REACTION_ROUNDS } satisfies ReactionState);
+      await savePlay(duel, user.userKey, previous, locked);
+      return { error: "The reaction time is not plausible." };
+    }
     const finished = await finishArcade(duel, user, average);
     if ("error" in finished) return finished;
     return { play: reactionView(duel.seed, { ...state, scores, round: REACTION_ROUNDS }, true, average), ...finished };
@@ -666,8 +721,11 @@ async function playSprint(duel: DuelRow, user: SessionUser, previous: string, va
   if (!Number.isInteger(value) || value !== state.next) {
     return { play: sprintView(duel.seed, state), ignored: true };
   }
+  if (Date.now() - (state.lastTapAt ?? 0) < SPRINT_TAP_GAP_MS) {
+    return { play: sprintView(duel.seed, state), ignored: true };
+  }
   if (state.next < NUMBER_SPRINT_MAX) {
-    const next = { next: state.next + 1 };
+    const next = { next: state.next + 1, lastTapAt: Date.now() };
     const saved = await savePlay(duel, user.userKey, previous, JSON.stringify(next));
     if (!saved) return { error: "That tap arrived out of order. Try again." };
     return { play: sprintView(duel.seed, next) };

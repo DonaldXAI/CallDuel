@@ -53,7 +53,10 @@ export function SequenceEcho({
       timers.push(window.setTimeout(() => setLit(pad), start));
       timers.push(window.setTimeout(() => setLit(null), start + SEQUENCE_FLASH_MS));
     });
-    timers.push(window.setTimeout(() => setLocked(false), delayMs));
+    timers.push(window.setTimeout(() => {
+      setLocked(false);
+      setPlay((current) => (current ? { ...current, pads: [] } : current));
+    }, delayMs));
     const stop = () => timers.forEach((timer) => window.clearTimeout(timer));
     stopShow.current = stop;
     return stop;

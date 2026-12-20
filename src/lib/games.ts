@@ -163,7 +163,17 @@ export const REACTION_ROUNDS = 5;
 export const REACTION_FALSE_START_MS = 500;
 export const NUMBER_SPRINT_MAX = 25;
 export const STOP_TIMER_ROUNDS = 3;
-export const MIN_NUMBER_SPRINT_MS = 2_000;
+export const MIN_NUMBER_SPRINT_MS = 3_200;
+export const SPRINT_TAP_GAP_MS = 70;
+export const ANSWER_FLOOR_MS = 220;
+export const MIN_STROOP_MS = 3_600;
+export const MIN_MATH_MS = 3_000;
+export const MIN_MEMORY_MS = 5_200;
+export const MIN_ODD_MS = 3_600;
+export const MIN_SEQUENCE_MS = 8_000;
+export const LANE_GRACE_MS = 80;
+export const REACTION_MIN_MS = 90;
+export const REACTION_FAST_ROUNDS = 4;
 
 export function reactionDelayMs(seed: string, round: number): number {
   const rand = randomFrom(`${seed}:reaction:${round}`);

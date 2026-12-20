@@ -46,7 +46,10 @@ export function MemoryGrid({
         setPlay(body.play);
         setShowing(body.play.delayMs > 0);
         timer = window.setTimeout(() => {
-          if (!cancelled) setShowing(false);
+          if (!cancelled) {
+            setShowing(false);
+            setPlay((current) => (current ? { ...current, pattern: [] } : current));
+          }
         }, body.play.delayMs);
       })
       .catch((error: unknown) => {
@@ -78,7 +81,10 @@ export function MemoryGrid({
       }
       if (advanced) {
         setShowing(true);
-        window.setTimeout(() => setShowing(false), body.play.delayMs);
+        window.setTimeout(() => {
+          setShowing(false);
+          setPlay((current) => (current ? { ...current, pattern: [] } : current));
+        }, body.play.delayMs);
       }
     } catch (error) {
       onError(error instanceof Error ? error.message : "Could not save the tap");

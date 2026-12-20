@@ -81,9 +81,10 @@ export function publicDuel(row: DuelRow, viewer: string) {
   const bothScored = row.creator_ms !== null && row.opponent_ms !== null;
   const rankedBlind = duelKind(row) === "ranked" && !bothScored;
   const spectatorBlind = !participant && !bothScored && row.status !== "open" && row.status !== "awaiting_payment";
+  const scoreBlind = !bothScored && (row.status === "live" || spectatorBlind);
   const hideCreator = (rankedBlind || spectatorBlind) && row.creator_key !== viewer;
   const hideOpponent = (rankedBlind || spectatorBlind) && row.opponent_key !== viewer;
-  const hideRivalScore = (rankedBlind || spectatorBlind) && (participant || reservationOpen(row, viewer) || spectatorBlind);
+  const hideRivalScore = scoreBlind && (participant || reservationOpen(row, viewer) || spectatorBlind);
   return {
     id: row.id,
     status: row.status,
@@ -96,11 +97,11 @@ export function publicDuel(row: DuelRow, viewer: string) {
     seed: null,
     creatorKey: hideCreator ? null : row.creator_key,
     opponentKey: hideOpponent ? null : row.opponent_key,
-    creatorMs: hideCreator || spectatorBlind ? null : row.creator_ms,
-    opponentMs: hideOpponent || spectatorBlind ? null : row.opponent_ms,
-    creatorHits: hideCreator || spectatorBlind ? null : row.creator_hits,
-    opponentHits: hideOpponent || spectatorBlind ? null : row.opponent_hits,
-    winnerKey: rankedBlind || spectatorBlind ? null : row.winner_key,
+    creatorMs: hideCreator || spectatorBlind || (scoreBlind && row.creator_key !== viewer) ? null : row.creator_ms,
+    opponentMs: hideOpponent || spectatorBlind || (scoreBlind && row.opponent_key !== viewer) ? null : row.opponent_ms,
+    creatorHits: hideCreator || spectatorBlind || (scoreBlind && row.creator_key !== viewer) ? null : row.creator_hits,
+    opponentHits: hideOpponent || spectatorBlind || (scoreBlind && row.opponent_key !== viewer) ? null : row.opponent_hits,
+    winnerKey: rankedBlind || spectatorBlind || scoreBlind ? null : row.winner_key,
     youAreCreator: row.creator_key === viewer,
     participating: participant,
     yourMs: row.creator_key === viewer ? row.creator_ms : row.opponent_key === viewer ? row.opponent_ms : null,
@@ -558,18 +559,10 @@ export async function joinDuel(id: string, user: SessionUser, signature: string 
 }
 
 export async function updateProgress(id: string, user: SessionUser, hits: number) {
-  const duel = await getDuel(id);
-  if (!duel) return { error: "Duel not found." };
-  if (duel.status !== "live" && duel.status !== "practice") return { error: "This duel is not in play." };
-  const clamped = Math.max(0, Math.min(TARGET_COUNT, Math.floor(hits)));
-  if (duel.creator_key === user.userKey) {
-    await sql(`update duels set creator_hits = $2, updated_at = now() where id = $1`, [id, clamped]);
-  } else if (duel.opponent_key === user.userKey) {
-    await sql(`update duels set opponent_hits = $2, updated_at = now() where id = $1`, [id, clamped]);
-  } else {
-    return { error: "You are not in this duel." };
-  }
-  return { duel: await getDuel(id) };
+  void id;
+  void user;
+  void hits;
+  return { error: "Hits are recorded one target at a time." };
 }
 
 async function recordResult(userKey: string, won: boolean, ms: number, trackBest: boolean) {
@@ -637,6 +630,11 @@ export async function startRun(id: string, user: SessionUser) {
   const started = fresh?.creator_key === user.userKey ? fresh.creator_started_at : fresh?.opponent_started_at;
   if (!fresh || !started) return { error: "The run could not be started." };
   const hits = fresh.creator_key === user.userKey ? fresh.creator_hits ?? 0 : fresh.opponent_hits ?? 0;
+  if (hits >= TARGET_COUNT) {
+    const finished = await finishTargetsRun(fresh, user, fresh.creator_key === user.userKey);
+    if ("error" in finished && finished.error) return { error: finished.error };
+    return { error: "This run is already scored." };
+  }
   const shown = fresh.creator_key === user.userKey ? fresh.creator_target_at : fresh.opponent_target_at;
   const waitMs = Math.max(0, reactionFloorMs(playerSeed(fresh.seed, user.userKey), hits) - (shown ? Date.now() - new Date(shown).getTime() : 0));
   return { startedAt: started, hits, waitMs, target: null };
@@ -656,7 +654,14 @@ export async function claimTarget(id: string, user: SessionUser) {
   const started = creator ? duel.creator_started_at : duel.opponent_started_at;
   if (!started) return { error: "Start the run before loading a target." };
   const hits = (creator ? duel.creator_hits : duel.opponent_hits) ?? 0;
-  if (hits >= TARGET_COUNT) return { error: "This run is already scored." };
+  if (hits >= TARGET_COUNT) {
+    const scored = creator ? duel.creator_ms : duel.opponent_ms;
+    if (scored === null) {
+      const finished = await finishTargetsRun(duel, user, creator);
+      if ("error" in finished && finished.error) return { error: finished.error };
+    }
+    return { error: "This run is already scored." };
+  }
   const shown = creator ? duel.creator_target_at : duel.opponent_target_at;
   const visibleFor = shown ? Date.now() - new Date(shown).getTime() : 0;
   const seed = runSeed(duel, user.userKey);
@@ -686,7 +691,9 @@ export async function recordHit(id: string, user: SessionUser, x: number, y: num
   const hits = (creator ? duel.creator_hits : duel.opponent_hits) ?? 0;
   const misses = (creator ? duel.creator_misses : duel.opponent_misses) ?? 0;
   const taps = (creator ? duel.creator_taps : duel.opponent_taps) ?? 0;
-  if (hits >= TARGET_COUNT) return { error: "This run is already scored." };
+  const alreadyScored = creator ? duel.creator_ms : duel.opponent_ms;
+  if (hits >= TARGET_COUNT && alreadyScored !== null) return { error: "This run is already scored." };
+  if (hits >= TARGET_COUNT) return finishTargetsRun(duel, user, creator);
   if (taps >= MAX_RUN_TAPS) return { error: "Too many taps for one run." };
   const lastHit = creator ? duel.creator_last_hit_at : duel.opponent_last_hit_at;
   if (lastHit && Date.now() - new Date(lastHit).getTime() < MIN_HIT_GAP_MS) {
@@ -758,18 +765,27 @@ export async function recordHit(id: string, user: SessionUser, x: number, y: num
       done: false,
     };
   }
+  const finished = await finishTargetsRun(saved[0], user, creator);
+  if ("error" in finished && finished.error) return { error: finished.error };
+  return { hit: true, miss: false, hits: nextHits, mask: 7, misses: nextMisses, targets: null, done: true, ms: finished.ms, duel: finished.duel };
+}
+
+async function finishTargetsRun(duel: DuelRow, user: SessionUser, creator: boolean) {
+  const started = creator ? duel.creator_started_at : duel.opponent_started_at;
+  if (!started) return { error: "Start the run before tapping." };
+  const elapsed = Date.now() - new Date(started).getTime();
   const samples = await sql<{ reaction_ms: number }>(
     `select reaction_ms from duel_reactions where duel_id = $1 and user_key = $2 order by hit_index`,
-    [id, user.userKey],
+    [duel.id, user.userKey],
   );
   if (duel.status !== "practice" && reactionsLookAutomated(samples.map((row) => Number(row.reaction_ms)))) {
     return { error: "This run did not look like a live tap sequence." };
   }
   const ms = Math.round(elapsed);
   if (ms < MIN_RUN_MS) return { error: "The run finished faster than the server timing allows." };
-  const finished = await submitScore(id, user, ms);
+  const finished = await submitScore(duel.id, user, ms);
   if ("error" in finished && finished.error) return { error: finished.error };
-  return { hit: true, miss: false, hits: nextHits, mask: 7, misses: nextMisses, targets: null, done: true, ms, duel: finished.duel };
+  return { ms, duel: finished.duel };
 }
 
 export function serverElapsedMs(duel: DuelRow, userKey: string): number | null {
