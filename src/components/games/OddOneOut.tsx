@@ -21,7 +21,7 @@ function TileMark({ tile }: { tile: OddTile }) {
       style={{
         background: color,
         borderRadius: radius,
-        transform: `rotate(${tile.rotate + (tile.shape === "diamond" ? 45 : 0)}deg)`,
+        transform: `rotate(${tile.rotate + (tile.shape === "diamond" ? 45 : 0)}deg) scale(${tile.scale ?? 1})`,
       }}
     />
   );

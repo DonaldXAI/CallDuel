@@ -273,7 +273,7 @@ export const LANE_POINTS = 10;
 export const LANE_TRAVEL_MS = 1400;
 
 export type OddShape = "circle" | "diamond" | "square";
-export type OddTile = { shape: OddShape; rotate: number; shade: number };
+export type OddTile = { shape: OddShape; rotate: number; shade: number; scale: number };
 export type LaneObstacle = { at: number; lane: number };
 
 export function sequenceShowMs(length: number): number {
@@ -296,12 +296,11 @@ export function oddRound(seed: string, round: number): { size: number; odd: numb
   const odd = Math.floor(rand() * count);
   const kind = Math.floor(rand() * 3);
   const tiles = Array.from({ length: count }, (_, index) => {
-    const tile: OddTile = { shape, rotate: 0, shade: 0 };
+    const tile: OddTile = { shape, rotate: 0, shade: 0, scale: 1 };
     if (index !== odd) return tile;
     if (kind === 0) return { ...tile, rotate: 22 };
     if (kind === 1) return { ...tile, shade: 1 };
-    const other = shapes.find((item) => item !== shape) ?? "diamond";
-    return { ...tile, shape: other };
+    return { ...tile, scale: 0.72 };
   });
   return { size, odd, tiles };
 }
