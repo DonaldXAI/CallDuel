@@ -91,28 +91,28 @@ export const GAMES: Record<GameType, GameMeta> = {
     id: "sequence",
     label: "Sequence Echo",
     shortLabel: "Echo",
-    tagline: "Coming in Batch 3.",
-    scoreLabel: "ms",
+    tagline: "Repeat the neon pads. Lowest adjusted time wins.",
+    scoreLabel: "ms adj.",
     lowerIsBetter: true,
-    enabled: false,
+    enabled: true,
   },
   odd_one_out: {
     id: "odd_one_out",
     label: "Odd One Out",
     shortLabel: "Odd",
-    tagline: "Coming in Batch 3.",
-    scoreLabel: "ms",
+    tagline: "Find the tile that does not match. Lowest adjusted time wins.",
+    scoreLabel: "ms adj.",
     lowerIsBetter: true,
-    enabled: false,
+    enabled: true,
   },
   lane_dodger: {
     id: "lane_dodger",
     label: "Dual-Lane Dodger",
     shortLabel: "Dodge",
-    tagline: "Coming in Batch 3.",
-    scoreLabel: "ms",
+    tagline: "Dodge the barriers for 30 seconds. Highest score wins.",
+    scoreLabel: "pts",
     lowerIsBetter: false,
-    enabled: false,
+    enabled: true,
   },
 };
 
@@ -256,8 +256,72 @@ export function mathQuestion(seed: string, round: number): { prompt: string; ans
   return { prompt, answer, choices: order.map((index) => choices[index] ?? answer) };
 }
 
+export const SEQUENCE_ROUNDS = 4;
+export const SEQUENCE_LENGTHS = [3, 4, 5, 6] as const;
+export const SEQUENCE_FLASH_MS = 380;
+export const SEQUENCE_GAP_MS = 150;
+export const SEQUENCE_PENALTY_MS = 1500;
+export const SEQUENCE_MISS_LIMIT = 3;
+export const SEQUENCE_PADS = 4;
+export const ODD_ROUNDS = 8;
+export const ODD_SIZES = [3, 3, 3, 4, 4, 4, 5, 5] as const;
+export const ODD_PENALTY_MS = 1500;
+export const ODD_FLOOR_MS = 400;
+export const LANE_MS = 30_000;
+export const LANE_SHIELDS = 3;
+export const LANE_POINTS = 10;
+export const LANE_TRAVEL_MS = 1400;
+
+export type OddShape = "circle" | "diamond" | "square";
+export type OddTile = { shape: OddShape; rotate: number; shade: number };
+export type LaneObstacle = { at: number; lane: number };
+
+export function sequenceShowMs(length: number): number {
+  if (length <= 0) return 0;
+  return length * SEQUENCE_FLASH_MS + (length - 1) * SEQUENCE_GAP_MS;
+}
+
+export function sequencePads(seed: string, round: number): number[] {
+  const length = SEQUENCE_LENGTHS[round] ?? 3;
+  const rand = randomFrom(`${seed}:sequence:${round}`);
+  return Array.from({ length }, () => Math.floor(rand() * SEQUENCE_PADS));
+}
+
+export function oddRound(seed: string, round: number): { size: number; odd: number; tiles: OddTile[] } {
+  const size = ODD_SIZES[round] ?? 3;
+  const count = size * size;
+  const rand = randomFrom(`${seed}:odd:${round}`);
+  const shapes: OddShape[] = ["circle", "diamond", "square"];
+  const shape = shapes[Math.floor(rand() * shapes.length)] ?? "circle";
+  const odd = Math.floor(rand() * count);
+  const kind = Math.floor(rand() * 3);
+  const tiles = Array.from({ length: count }, (_, index) => {
+    const tile: OddTile = { shape, rotate: 0, shade: 0 };
+    if (index !== odd) return tile;
+    if (kind === 0) return { ...tile, rotate: 22 };
+    if (kind === 1) return { ...tile, shade: 1 };
+    const other = shapes.find((item) => item !== shape) ?? "diamond";
+    return { ...tile, shape: other };
+  });
+  return { size, odd, tiles };
+}
+
+export function laneObstacles(seed: string): LaneObstacle[] {
+  const rand = randomFrom(`${seed}:lane`);
+  const obstacles: LaneObstacle[] = [];
+  let at = 1100;
+  while (at < LANE_MS - 280) {
+    obstacles.push({ at, lane: Math.floor(rand() * 2) });
+    const progress = at / LANE_MS;
+    const gap = Math.round(900 - progress * 460);
+    at += Math.max(420, gap);
+  }
+  return obstacles;
+}
+
 export function formatGameScore(ms: number | null | undefined, scoreLabel: string): string {
   if (ms === null || ms === undefined) return "—";
   if (scoreLabel.includes("adj")) return `${(ms / 1000).toFixed(2)}s adj.`;
+  if (scoreLabel === "pts") return `${ms} pts`;
   return `${ms} ${scoreLabel}`;
 }

@@ -35,6 +35,9 @@ import { StopTimer } from "@/components/games/StopTimer";
 import { MemoryGrid } from "@/components/games/MemoryGrid";
 import { StroopReflex } from "@/components/games/StroopReflex";
 import { MathBlitz } from "@/components/games/MathBlitz";
+import { SequenceEcho } from "@/components/games/SequenceEcho";
+import { OddOneOut } from "@/components/games/OddOneOut";
+import { LaneDodger } from "@/components/games/LaneDodger";
 import { GAME_TYPES, GAMES, formatGameScore, type GameType } from "@/lib/games";
 
 type UserView = {
@@ -1234,6 +1237,9 @@ function GameStage({
   if (duel.gameType === "memory_grid") return <MemoryGrid duelId={duel.id} seed={duel.seed} onDone={finish} onError={onError} onLeave={onLeave} />;
   if (duel.gameType === "stroop") return <StroopReflex duelId={duel.id} seed={duel.seed} onDone={finish} onError={onError} onLeave={onLeave} />;
   if (duel.gameType === "math_blitz") return <MathBlitz duelId={duel.id} seed={duel.seed} onDone={finish} onError={onError} onLeave={onLeave} />;
+  if (duel.gameType === "sequence") return <SequenceEcho duelId={duel.id} seed={duel.seed} onDone={finish} onError={onError} onLeave={onLeave} />;
+  if (duel.gameType === "odd_one_out") return <OddOneOut duelId={duel.id} seed={duel.seed} onDone={finish} onError={onError} onLeave={onLeave} />;
+  if (duel.gameType === "lane_dodger") return <LaneDodger duelId={duel.id} seed={duel.seed} onDone={finish} onError={onError} onLeave={onLeave} />;
   return <PlayRun copy={copy} duel={duel} onDone={onDone} onError={onError} onLeave={onLeave} />;
 }
 
