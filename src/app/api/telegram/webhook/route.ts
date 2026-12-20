@@ -7,7 +7,10 @@ export async function POST(request: Request) {
   await ensureTelegramBot();
   const update = await request.json().catch(() => null);
   if (update && typeof update === "object") {
-    await handleTelegramUpdate(update as { message?: { chat?: { id?: number }; text?: string } });
+    await handleTelegramUpdate(update as {
+      message?: { chat?: { id?: number; type?: string }; text?: string };
+      my_chat_member?: { chat?: { id?: number; type?: string }; new_chat_member?: { status?: string } };
+    });
   }
   return Response.json({ ok: true });
 }

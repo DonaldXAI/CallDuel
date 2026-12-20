@@ -33,7 +33,8 @@ env -u DATABASE_URL npm start -- -H 127.0.0.1 -p 43147
 
 - Mini App: `https://t.me/CallDuelBot/CallDuel`
 - The Mini App URL in BotFather must be `https://callduel1.vercel.app`.
-- Visiting `@CallDuelBot` and sending `/start` replies with a Start button. The chat menu button is also Start. Both open the Mini App.
+- Visiting `@CallDuelBot` and sending `/start` replies with Start, Find players, and Join group. The chat menu button is also Start. Start opens the Mini App. Find players opens the waiting-player list. Join group opens `TELEGRAM_GROUP_URL`, or the add-to-group link when that variable is unset.
+- Players who opened the bot before the webhook was set can send `/start` again after the next Mini App visit. The host finishes webhook registration before `/api/access` returns, and pending `/start` messages are kept.
 - The production host registers the bot webhook at `https://callduel1.vercel.app/api/telegram/webhook` when `/api/access` runs and `TELEGRAM_BOT_TOKEN` is set.
 - HTML responses also allow Telegram to frame the app: `https://web.telegram.org`, `https://webk.telegram.org`, `https://webz.telegram.org`, and `https://telegram.org`.
 - The Telegram WebApp SDK loads in the browser only. Inside Telegram the app calls `ready()` and `expand()`, then `POST /api/telegram/auth` verifies `Telegram.WebApp.initData` with `TELEGRAM_BOT_TOKEN` and keys the account by `tg:<telegram user id>`. Each Telegram player gets their own signed-in screen.
@@ -53,6 +54,7 @@ Optional environment:
 | `NEXT_PUBLIC_SOLANA_RPC_URL` | Optional RPC for the wallet adapter. Ranked balance checks use the app server, not the browser. |
 | `DUEL_TREASURY_SECRET` | Base64 or JSON byte array of the operator keypair that receives ranked entries and pays winners. Cherry entries are $RHIVE. Telegram entries are SOL. Keep SOL in this wallet for fees, rent, and Telegram payouts. |
 | `TELEGRAM_BOT_TOKEN` | Bot token for `@CallDuelBot`. Required before Telegram Mini App sign-in can succeed. |
+| `TELEGRAM_GROUP_URL` | Optional. Public `https://t.me/...` link for the CallDuel group. When unset, Join group opens the bot’s add-to-group link. |
 | `RHIVE_MINT` | Optional. Server mint. Defaults to `63F3fcfyxN29bunho5QgB1vWpkwCCRQs2ToFYhwbjupx`. |
 | `NEXT_PUBLIC_RHIVE_MINT` | Optional. Mint the wallet transaction uses. Set it to the same value as `RHIVE_MINT`. |
 | `RANKED_ENTRY_RHIVE` | Optional default ranked entry. Defaults to `1000`. |

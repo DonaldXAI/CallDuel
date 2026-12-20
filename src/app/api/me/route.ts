@@ -5,6 +5,7 @@ import { rankedEntryDefault, rankedEntryMax, rankedEntryMin, rhiveMint } from "@
 import { rhiveDecimals } from "@/lib/solana-server";
 import { treasuryAddress } from "@/lib/solana-server";
 import { isTelegramUser, telegramStakeBounds } from "@/lib/stake";
+import { telegramGroupUrl } from "@/lib/telegram-bot";
 
 export async function GET(request: Request) {
   const blocked = await blockedCountryResponse(request);
@@ -29,6 +30,7 @@ export async function GET(request: Request) {
     },
     paidDuelsOpen: Boolean(treasuryAddress()) && !session.guest,
     treasury: telegram ? null : treasuryAddress(),
+    groupUrl: telegram ? telegramGroupUrl() : null,
     ranked: telegram
       ? { defaultEntry: sol.fallback, minEntry: sol.min, maxEntry: sol.max }
       : {

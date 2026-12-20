@@ -39,7 +39,7 @@ import { SequenceEcho } from "@/components/games/SequenceEcho";
 import { OddOneOut } from "@/components/games/OddOneOut";
 import { LaneDodger } from "@/components/games/LaneDodger";
 import { GAME_TYPES, GAMES, formatGameScore, type GameType } from "@/lib/games";
-import { duelIdFromStartParam, telegramDuelLink } from "@/lib/telegram-app";
+import { duelIdFromStartParam, telegramDuelLink, telegramStartParam } from "@/lib/telegram-app";
 import {
   SOL_PRESETS,
   formatStake,
@@ -80,10 +80,13 @@ async function waitForTelegramApp(): Promise<TelegramWebApp> {
   throw new Error("Telegram did not finish opening CallDuel. Close it and open it again.");
 }
 
+function telegramLaunchParam(): string {
+  if (typeof window === "undefined") return "";
+  return telegramStartParam(telegramApp()?.initDataUnsafe?.start_param || new URLSearchParams(window.location.search).get("tgWebAppStartParam"));
+}
+
 function telegramStartDuelId(): string | null {
-  if (typeof window === "undefined") return null;
-  const raw = telegramApp()?.initDataUnsafe?.start_param || new URLSearchParams(window.location.search).get("tgWebAppStartParam") || "";
-  return duelIdFromStartParam(raw);
+  return duelIdFromStartParam(telegramLaunchParam());
 }
 
 type UserView = {
@@ -154,7 +157,7 @@ type BoardRow = {
   bestMs: number | null;
 };
 
-type Screen = "home" | "play" | "duel" | "live" | "ranks" | "profile";
+type Screen = "home" | "play" | "duel" | "live" | "ranks" | "profile" | "players";
 type DuelMode = "free" | "ranked";
 
 const RUN_LIMIT_MS = 120_000;
@@ -247,6 +250,8 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
   const [didWin, setDidWin] = useState(false);
   const [seenWinId, setSeenWinId] = useState<string | null>(null);
   const [inTelegram, setInTelegram] = useState(false);
+  const [groupUrl, setGroupUrl] = useState<string | null>(null);
+  const [players, setPlayers] = useState<Array<{ duelId: string; displayName: string; handle: string | null; avatarUrl: string | null; gameLabel: string; entryAmount: number; stakeAsset: "rhive" | "sol" | "usdc"; ranked: boolean }>>([]);
   const linkedId = blink?.route?.match(/\/duel\/([^/?]+)/)?.[1] || duelPathId(initialDuelId) || telegramStartDuelId();
   const openedLink = useRef<string | null>(null);
   const refreshedDone = useRef<string | null>(null);
@@ -265,17 +270,21 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
   }, [display.locale, display.colorScheme]);
 
   const refresh = useCallback(async () => {
-    const [me, duels, board] = await Promise.all([
+    const [me, duels, board, waiting] = await Promise.all([
       api<{
         user: UserView;
         paidDuelsOpen: boolean;
         ranked: { defaultEntry: number; minEntry: number; maxEntry: number };
         token: { mint: string; decimals: number };
+        groupUrl?: string | null;
       }>("/api/me"),
       api<{ open: DuelView[]; mine: DuelView[] }>("/api/duels"),
       api<{ leaders: BoardRow[]; friends: BoardRow[] }>("/api/leaderboard"),
+      api<{ players: typeof players }>("/api/players"),
     ]);
     setUser(me.user);
+    setGroupUrl(me.groupUrl ?? null);
+    setPlayers(waiting.players);
     setPaidOpen(me.paidDuelsOpen);
     setRankedMin(me.ranked.minEntry);
     setRankedMax(me.ranked.maxEntry);
@@ -319,6 +328,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
           if (cancelled) return;
           setSessionToken(body.session);
           await refresh();
+          if (telegramLaunchParam() === "find") setScreen("players");
           return;
         }
         if (restoreSessionToken()) {
@@ -412,10 +422,12 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
     }, [screen, active, refresh]);
 
   const telegramInset = inTelegram ? telegramApp()?.contentSafeAreaInset ?? telegramApp()?.safeAreaInset : undefined;
+  const showNav = Boolean(user) && screen !== "play";
+  const insetBottom = telegramInset?.bottom ?? display.safeArea?.bottom ?? 0;
   const pad = {
     paddingTop: telegramInset ? telegramInset.top + 12 : display.safeArea ? display.safeArea.top + 12 : undefined,
     paddingRight: telegramInset ? telegramInset.right + 16 : display.safeArea ? display.safeArea.right + 16 : undefined,
-    paddingBottom: telegramInset ? telegramInset.bottom + 16 : display.safeArea ? display.safeArea.bottom + 16 : undefined,
+    paddingBottom: (showNav ? 96 : 16) + insetBottom,
     paddingLeft: telegramInset ? telegramInset.left + 16 : display.safeArea ? display.safeArea.left + 16 : undefined,
   };
 
@@ -498,14 +510,20 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
     await refresh();
   }
 
-  async function findMatch() {
+  function openGroup() {
+    const url = groupUrl || "https://t.me/CallDuelBot?startgroup=play";
+    if (inTelegram) telegramApp()?.openTelegramLink(url);
+    else window.open(url, "_blank", "noopener,noreferrer");
+  }
+
+  async function findMatch(requested?: number) {
     setNotice(null);
     if (!ageOk) {
       setNotice(copy.age);
       return;
     }
     await api("/api/age", { method: "POST", body: JSON.stringify({ confirmed: true }) });
-    const amount = rankedAmount();
+    const amount = requested ?? rankedAmount();
     const amountError = rankedAmountError(amount);
     if (amountError || amount === null) {
       setNotice(amountError ?? "Enter a ranked entry.");
@@ -710,8 +728,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
     }
   }
 
-  const safeClass = "mx-auto flex min-h-dvh w-full max-w-[430px] flex-col overflow-x-hidden px-3";
-  const showNav = Boolean(user) && screen !== "play";
+  const safeClass = "mx-auto flex min-h-dvh w-full max-w-[430px] flex-col overflow-x-hidden overflow-y-auto px-3";
   const liveCount = mine.filter((duel) => duel.status === "live" || duel.status === "open").length + open.length;
   const streakSource = active && (active.status === "done" || active.status === "payout_pending" || active.status === "paying" || active.status === "settling")
     ? mine.some((duel) => duel.id === active.id)
@@ -790,7 +807,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
 
   return (
     <main
-      className={`${safeClass} ${showNav ? "pb-[calc(76px+env(safe-area-inset-bottom))]" : "pb-[max(12px,env(safe-area-inset-bottom))]"} pt-[max(8px,env(safe-area-inset-top))]`}
+      className={`${safeClass} pt-[max(8px,env(safe-area-inset-top))]`}
       style={pad}
     >
       <header className="sticky top-0 z-30 -mx-3 mb-3 border-b border-white/8 bg-[#07090d]/88 px-3 py-2 backdrop-blur-md">
@@ -881,6 +898,41 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
             <ScoreList title={copy.friends} empty={copy.emptyBoard} rows={friends} onOpen={(id) => inCherry && navigate.userProfile(id)} />
           )}
         </section>
+      ) : screen === "players" ? (
+        <section className="rise flex flex-col gap-3">
+          <SectionLabel>Find players</SectionLabel>
+          <p className="text-sm text-muted-foreground">These players are waiting for a duel in CallDuel. Free duels can be joined directly. Ranked players are matched at the same SOL entry.</p>
+          <div className="grid grid-cols-2 gap-2">
+            <button type="button" className="cta-lime min-h-11 text-xs font-bold" onClick={() => { setMode("ranked"); setScreen("home"); }}>Ranked entry</button>
+            <button type="button" className="glass min-h-11 text-xs font-bold text-cyan" onClick={openGroup}>Join group</button>
+          </div>
+          {players.length === 0 ? <Empty text="No players are waiting right now. Create a duel and they can find you." /> : players.map((player) => (
+            <div key={player.duelId} className="glass flex items-center gap-3 p-3">
+              <Avatar url={player.avatarUrl} name={player.displayName} tone="cyan" size="sm" />
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-bold">{player.displayName}</p>
+                <p className="truncate text-[11px] text-muted-foreground">{player.handle ? `@${player.handle}` : "Player"} · {player.gameLabel} · {player.ranked ? formatStake(player.entryAmount, player.stakeAsset === "sol" ? "sol" : "rhive") : "Free duel"}</p>
+              </div>
+              <button
+                type="button"
+                className="glass min-h-11 px-3 text-xs font-bold text-cyan"
+                onClick={() => {
+                  if (player.ranked) {
+                    setMode("ranked");
+                    setEntryAmount(String(player.entryAmount));
+                    void findMatch(player.entryAmount).catch((e) => setNotice(e.message));
+                    return;
+                  }
+                  void api<{ duel: DuelView }>(`/api/duels/${player.duelId}`)
+                    .then((body) => join(body.duel))
+                    .catch((e: unknown) => setNotice(e instanceof Error ? e.message : "Could not join"));
+                }}
+              >
+                {player.ranked ? "Find match" : "Join"}
+              </button>
+            </div>
+          ))}
+        </section>
       ) : screen === "profile" ? (
         <section className="rise glass flex flex-col gap-3 p-3">
           {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -912,6 +964,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
           ) : null}
           {!inTelegram && <a className="inline-flex min-h-11 items-center text-sm text-cyan" href={TERMS_URL} target="_blank" rel="noreferrer">{copy.terms}</a>}
           {!inTelegram && <a className="inline-flex min-h-11 items-center text-sm text-cyan" href={PRIVACY_URL} target="_blank" rel="noreferrer">{copy.privacy}</a>}
+          <div className="h-4" aria-hidden />
         </section>
       ) : (
         <section className="rise flex flex-1 flex-col gap-3">
@@ -1014,6 +1067,12 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
               {copy.practice}
             </button>
           </div>
+          {inTelegram && (
+            <div className="grid grid-cols-2 gap-2">
+              <button type="button" className="glass min-h-11 text-xs font-bold tracking-wide text-cyan" onClick={() => setScreen("players")}>Find players</button>
+              <button type="button" className="glass min-h-11 text-xs font-bold tracking-wide" onClick={openGroup}>Join group</button>
+            </div>
+          )}
           <p className="text-[11px] leading-4 text-muted-foreground">
             {mode === "ranked" ? `${inTelegram ? "Each player deposits the SOL entry shown for that duel. The deposit address appears after you start or join. The winner receives the pot minus a 10% commission. A tie refunds both deposits." : copy.feeNote} ${paidOpen ? "" : copy.paidClosed}`.trim() : rail === "all" ? "Pick a game, then create a duel or practice." : GAMES[rail].tagline}
           </p>

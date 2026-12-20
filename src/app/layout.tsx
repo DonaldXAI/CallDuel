@@ -59,7 +59,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeBoot }} />
       </head>
-      <body className="min-h-full overflow-x-hidden bg-background text-foreground">
+      <body className="min-h-full overflow-x-hidden overflow-y-auto bg-background text-foreground">
         <TelegramSdkGate />
         <Providers>{children}</Providers>
       </body>

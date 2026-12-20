@@ -437,6 +437,36 @@ export async function listOpenDuels(viewer: string) {
   );
 }
 
+export async function listWaitingPlayers(viewer: string) {
+  await expireStaleDuels();
+  return sql<{
+    duel_id: string;
+    display_name: string;
+    handle: string | null;
+    avatar_url: string | null;
+    game_type: string | null;
+    entry_amount_rhive: string | number;
+    stake_asset: string | null;
+    expires_at: string | null;
+  }>(
+    `select d.id as duel_id, u.display_name, u.handle, u.avatar_url, d.game_type,
+            d.entry_amount_rhive, d.stake_asset, d.expires_at
+       from duels d
+       join users u on u.user_key = d.creator_key
+      where d.status = 'open'
+        and d.creator_key <> $1
+        and (d.reserved_until is null or d.reserved_until < now())
+        and (
+          ($2 = 'telegram' and d.creator_key like 'tg:%')
+          or ($2 = 'guest' and d.creator_key like 'guest:%')
+          or ($2 = 'cherry' and d.creator_key not like 'tg:%' and d.creator_key not like 'guest:%')
+        )
+      order by d.created_at desc
+      limit 30`,
+    [viewer, playPlatform(viewer)],
+  );
+}
+
 export async function listMine(viewer: string) {
   return sql<DuelRow>(
     `select * from duels

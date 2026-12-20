@@ -116,6 +116,7 @@ html[data-cherry-theme="light"] {
     @apply font-sans;
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
+    overflow-y: auto;
   }
   body {
     @apply bg-background text-foreground font-sans;
