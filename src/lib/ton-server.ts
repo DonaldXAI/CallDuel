@@ -46,6 +46,16 @@ export async function tonTreasuryAddress(): Promise<string | null> {
   return key ? tonAddress(key.publicKey) : null;
 }
 
+export function tonEarningsAddress(): string | null {
+  const raw = process.env.TON_EARNINGS_ADDRESS?.trim();
+  if (!raw) return null;
+  try {
+    return Address.parse(raw).toString({ bounceable: false, urlSafe: true });
+  } catch {
+    return null;
+  }
+}
+
 export async function newTonDepositKey(): Promise<TonKey & { address: string }> {
   const mnemonic = await mnemonicNew(24);
   const keys = await mnemonicToPrivateKey(mnemonic);

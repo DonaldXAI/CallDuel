@@ -6,7 +6,7 @@ import { compareGameScores, gameMeta, parseGameType, type GameType } from "@/lib
 import { findTreasuryTransfer, sendRhiveFromTreasury, treasuryAddress } from "@/lib/solana-server";
 import { parseStakeAsset, playPlatform, samePlatform, winnerStake, type StakeAsset } from "@/lib/stake";
 import { findTelegramTreasuryTransfer, sendTelegramStakeFromTreasury, telegramAsset } from "@/lib/stake-server";
-import { findTonTransfer, sendTonFromTreasury, tonTreasuryConfigured } from "@/lib/ton-server";
+import { findTonTransfer, sendTonFromTreasury, tonEarningsAddress, tonTreasuryAddress, tonTreasuryConfigured } from "@/lib/ton-server";
 import type { SessionUser } from "@/lib/session";
 
 export type DuelRow = {
@@ -36,6 +36,8 @@ export type DuelRow = {
   result_recorded: boolean;
   creator_refund_sig: string | null;
   opponent_refund_sig: string | null;
+  commission_sig: string | null;
+  commission_nano: string | number | null;
   creator_misses: number;
   opponent_misses: number;
   creator_taps: number;
@@ -333,8 +335,56 @@ export async function queueOrphanRefund(input: {
   await refundOrphanPayments();
 }
 
+async function payTonCommission(duel: DuelRow) {
+  if (duelStakeAsset(duel) !== "ton" || !duel.winner_key || duel.commission_sig) return;
+  const earnings = tonEarningsAddress();
+  const treasury = await tonTreasuryAddress();
+  if (!earnings || !treasury || earnings === treasury) return;
+  const creatorNano = await tonNanoFor(duel, "creator");
+  const opponentNano = await tonNanoFor(duel, "opponent");
+  const pot = creatorNano + opponentNano;
+  const winnerNano = (pot * BigInt(9000)) / BigInt(10000);
+  const commissionNano = pot - winnerNano;
+  if (commissionNano <= BigInt(0)) return;
+  const sig = await payFromTreasury({
+    to: earnings,
+    amountRhive: Number(commissionNano),
+    asset: "ton",
+    notBefore: new Date(duel.created_at),
+    knownSig: duel.commission_sig,
+    memo: settlementMemo(duel.id, "commission"),
+    nano: commissionNano,
+  });
+  await sql(
+    `update duels set commission_sig = $2, commission_nano = $3, updated_at = now()
+      where id = $1 and commission_sig is null`,
+    [duel.id, sig, commissionNano.toString()],
+  );
+}
+
+async function payPendingTonCommissions() {
+  if (!tonEarningsAddress() || !tonTreasuryConfigured()) return;
+  const rows = await sql<DuelRow>(
+    `select * from duels
+      where status = 'done' and stake_asset = 'ton' and winner_key is not null and commission_sig is null
+      order by updated_at asc
+      limit 10`,
+  );
+  for (const duel of rows) {
+    try {
+      await lockedPay(duel.id, async () => {
+        const current = await getDuel(duel.id);
+        if (current) await payTonCommission(current);
+      });
+    } catch {
+      // The next read retries the commission transfer.
+    }
+  }
+}
+
 export async function expireStaleDuels() {
   await refundOrphanPayments();
+  await payPendingTonCommissions();
   const { maintainTelegramDeposits } = await import("@/lib/telegram-deposit");
   await maintainTelegramDeposits();
   const unpaid = await sql<DuelRow>(
@@ -1070,6 +1120,14 @@ export async function settle(id: string) {
         `update duels set status = 'done', payout_sig = $2, updated_at = now() where id = $1 and status = 'paying'`,
         [id, sig],
       );
+      const paid = await getDuel(id);
+      if (paid) {
+        try {
+          await payTonCommission(paid);
+        } catch {
+          // The winner is paid. The commission transfer retries on the next read.
+        }
+      }
     } catch {
       await sql(`update duels set status = 'payout_pending', updated_at = now() where id = $1 and status = 'paying'`, [id]);
     }
