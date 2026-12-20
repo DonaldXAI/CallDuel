@@ -1,5 +1,6 @@
+import { createHash, pbkdf2Sync } from "node:crypto";
 import { Address, beginCell, internal, SendMode, toNano } from "@ton/core";
-import { keyPairFromSeed, mnemonicNew, mnemonicToPrivateKey } from "@ton/crypto";
+import { deriveEd25519Path, keyPairFromSeed, mnemonicNew, mnemonicToPrivateKey } from "@ton/crypto";
 import { TonClient, WalletContractV4, WalletContractV5R1 } from "@ton/ton";
 
 const FEE_RESERVE = toNano("0.05");
@@ -26,11 +27,75 @@ export function tonTreasuryConfigured(): boolean {
   return Boolean(process.env.TON_TREASURY_MNEMONIC?.trim());
 }
 
-export async function tonTreasuryKey(): Promise<TonKey | null> {
-  const words = process.env.TON_TREASURY_MNEMONIC?.trim().split(/\s+/).filter(Boolean) ?? [];
+function treasuryWords(): string[] {
+  const raw = process.env.TON_TREASURY_MNEMONIC?.trim().replace(/^["']|["']$/g, "") ?? "";
+  return raw.toLowerCase().split(/[\s,]+/).filter(Boolean);
+}
+
+async function multichainKey(words: string[]): Promise<TonKey> {
+  const seed = pbkdf2Sync(words.join(" ").normalize("NFKD"), "mnemonic", 2048, 64, "sha512");
+  const secret = await deriveEd25519Path(seed, [44, 607, 0]);
+  const pair = keyPairFromSeed(secret);
+  return { publicKey: Buffer.from(pair.publicKey), secretKey: Buffer.from(pair.secretKey) };
+}
+
+type ResolvedTreasury = {
+  key: TonKey;
+  address: string;
+  version: "v4" | "w5";
+};
+
+const treasuryCache = globalThis as unknown as {
+  callDuelTonTreasury?: { fingerprint: string; at: number; resolved: ResolvedTreasury };
+};
+
+async function treasuryCandidates(words: string[]): Promise<ResolvedTreasury[]> {
+  const keys: TonKey[] = [];
+  if (words.length >= 24) {
+    const ton = await mnemonicToPrivateKey(words);
+    keys.push({ publicKey: Buffer.from(ton.publicKey), secretKey: Buffer.from(ton.secretKey) });
+  }
+  keys.push(await multichainKey(words));
+  const candidates: ResolvedTreasury[] = [];
+  for (const key of keys) {
+    candidates.push({ key, version: "w5", address: walletAddress(tonTreasuryWallet(key.publicKey)) });
+    candidates.push({ key, version: "v4", address: walletAddress(tonWallet(key.publicKey)) });
+  }
+  return candidates;
+}
+
+async function resolveTonTreasury(): Promise<ResolvedTreasury | null> {
+  const words = treasuryWords();
   if (words.length < 12) return null;
-  const keys = await mnemonicToPrivateKey(words);
-  return { publicKey: Buffer.from(keys.publicKey), secretKey: Buffer.from(keys.secretKey) };
+  const fingerprint = createHash("sha256").update(words.join(" ")).digest("hex");
+  const cached = treasuryCache.callDuelTonTreasury;
+  if (cached && cached.fingerprint === fingerprint && Date.now() - cached.at < 30_000) return cached.resolved;
+
+  const candidates = await treasuryCandidates(words);
+  let best: ResolvedTreasury | null = null;
+  let bestBalance = BigInt(-1);
+  let lookedUp = false;
+  for (const candidate of candidates) {
+    try {
+      const balance = await client().getBalance(Address.parse(candidate.address));
+      lookedUp = true;
+      if (balance > bestBalance) {
+        best = candidate;
+        bestBalance = balance;
+      }
+    } catch {
+      // Try the other addresses this recovery phrase can open.
+    }
+  }
+  const resolved = bestBalance >= FEE_RESERVE && best ? best : candidates[0];
+  if (!resolved) return null;
+  if (lookedUp) treasuryCache.callDuelTonTreasury = { fingerprint, at: Date.now(), resolved };
+  return resolved;
+}
+
+export async function tonTreasuryKey(): Promise<TonKey | null> {
+  const resolved = await resolveTonTreasury();
+  return resolved?.key ?? null;
 }
 
 export function tonWallet(publicKey: Buffer) {
@@ -50,8 +115,8 @@ export function tonAddress(publicKey: Buffer): string {
 }
 
 export async function tonTreasuryAddress(): Promise<string | null> {
-  const key = await tonTreasuryKey();
-  return key ? walletAddress(tonTreasuryWallet(key.publicKey)) : null;
+  const resolved = await resolveTonTreasury();
+  return resolved?.address ?? null;
 }
 
 export function tonEarningsAddress(): string | null {
@@ -197,9 +262,10 @@ export async function refundTonDeposit(secretKey: Uint8Array, payer: string, nan
 }
 
 export async function sendTonFromTreasury(to: string, nano: bigint, comment: string): Promise<string> {
-  const key = await tonTreasuryKey();
-  if (!key) throw new Error("TON treasury is not configured.");
-  const signature = await sendFromKey(key, to, nano, comment, FEE_RESERVE, tonTreasuryWallet(key.publicKey));
+  const resolved = await resolveTonTreasury();
+  if (!resolved) throw new Error("TON treasury is not configured.");
+  const contract = resolved.version === "w5" ? tonTreasuryWallet(resolved.key.publicKey) : tonWallet(resolved.key.publicKey);
+  const signature = await sendFromKey(resolved.key, to, nano, comment, FEE_RESERVE, contract);
   if (!signature) throw new Error("The TON treasury needs more TON to pay this duel.");
   return signature;
 }

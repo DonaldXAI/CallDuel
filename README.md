@@ -54,7 +54,7 @@ Optional environment:
 | `NEXT_PUBLIC_SOLANA_RPC_URL` | Optional RPC for the wallet adapter. Ranked balance checks use the app server, not the browser. |
 | `DUEL_TREASURY_SECRET` | Base64 or JSON byte array of the operator keypair that receives Cherry ranked entries and pays Cherry winners. Cherry entries are $RHIVE. Keep SOL in this wallet for fees and rent. |
 | `RHIVE_EARNINGS_ADDRESS` | Optional Solana wallet that receives the 10% Cherry commission after a ranked duel has a winner. Use a wallet you control, different from the treasury. That wallet’s $RHIVE balance is the Cherry commission you can withdraw. Ties send no commission. |
-| `TON_TREASURY_MNEMONIC` | 24-word mnemonic for the Tonkeeper W5 wallet that receives Telegram ranked deposits and pays winners and refunds. The app opens that W5 address. Keep a little TON in this wallet for network fees. Do not withdraw player funds from this wallet. |
+| `TON_TREASURY_MNEMONIC` | Recovery phrase for the Tonkeeper wallet that receives Telegram ranked deposits and pays winners and refunds. The app opens the address from that phrase that holds the TON, including a W5 address and a multichain phrase. Keep a little TON in this wallet for network fees. Do not withdraw player funds from this wallet. |
 | `TON_EARNINGS_ADDRESS` | Optional TON address that receives the 10% commission after a ranked duel has a winner. Use a wallet you control, different from the treasury. That wallet’s balance is the commission you can withdraw. Ties send no commission. |
 | `TONCENTER_API_KEY` | Optional TON Center API key for deposit checks and payouts. |
 | `TONCENTER_ENDPOINT` | Optional TON Center JSON-RPC URL. Defaults to `https://toncenter.com/api/v2/jsonRPC`. |
