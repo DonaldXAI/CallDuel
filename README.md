@@ -34,8 +34,9 @@ env -u DATABASE_URL npm start -- -H 127.0.0.1 -p 43147
 - Mini App: `https://t.me/CallDuelBot/CallDuel`
 - The Mini App URL in BotFather must be `https://callduel1.vercel.app`.
 - HTML responses also allow Telegram to frame the app: `https://web.telegram.org`, `https://webk.telegram.org`, `https://webz.telegram.org`, and `https://telegram.org`.
-- Inside Telegram, `POST /api/auth/telegram` verifies `Telegram.WebApp.initData` with `TELEGRAM_BOT_TOKEN` and keys the account by `tg:<telegram user id>`.
-- A duel share opens `https://t.me/CallDuelBot/CallDuel?startapp=<duel id>`.
+- The Telegram WebApp SDK loads in the browser only. Inside Telegram the app calls `ready()` and `expand()`, then `POST /api/telegram/auth` verifies `Telegram.WebApp.initData` with `TELEGRAM_BOT_TOKEN` and keys the account by `tg:<telegram user id>`.
+- A duel share opens `https://t.me/CallDuelBot/CallDuel?startapp=duel_<duel id>`. That start parameter opens the duel. Any other launch opens the lobby.
+- Ranked entry stays in $RHIVE.
 - Practice and free duels work from a Telegram sign-in. Ranked entry still needs the Cherry wallet, because Telegram sign-in does not attach a Solana wallet.
 
 Set `TELEGRAM_BOT_TOKEN` on the Vercel project, then redeploy. Do not put the token in the client or in the repository.

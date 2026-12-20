@@ -39,7 +39,7 @@ import { SequenceEcho } from "@/components/games/SequenceEcho";
 import { OddOneOut } from "@/components/games/OddOneOut";
 import { LaneDodger } from "@/components/games/LaneDodger";
 import { GAME_TYPES, GAMES, formatGameScore, type GameType } from "@/lib/games";
-import { telegramDuelLink } from "@/lib/telegram-app";
+import { duelIdFromStartParam, telegramDuelLink } from "@/lib/telegram-app";
 
 type TelegramWebApp = {
   initData: string;
@@ -76,7 +76,7 @@ async function waitForTelegramApp(): Promise<TelegramWebApp> {
 function telegramStartDuelId(): string | null {
   if (typeof window === "undefined") return null;
   const raw = telegramApp()?.initDataUnsafe?.start_param || new URLSearchParams(window.location.search).get("tgWebAppStartParam") || "";
-  return /^[a-z0-9]{8,32}$/i.test(raw) ? raw : null;
+  return duelIdFromStartParam(raw);
 }
 
 type UserView = {
@@ -298,7 +298,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
           telegram.ready();
           telegram.expand();
           setSessionToken(null);
-          const response = await fetch("/api/auth/telegram", {
+          const response = await fetch("/api/telegram/auth", {
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({ initData: telegram.initData }),

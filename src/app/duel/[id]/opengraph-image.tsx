@@ -1,8 +1,10 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { ImageResponse } from "next/og";
 import { getDuel, duelKind } from "@/lib/duels";
 import { sql } from "@/lib/db";
 
-export const size = { width: 1200, height: 630 };
+export const size = { width: 640, height: 360 };
 export const contentType = "image/png";
 
 export default async function OpenGraphImage({ params }: { params: Promise<{ id: string }> }) {
@@ -20,8 +22,10 @@ export default async function OpenGraphImage({ params }: { params: Promise<{ id:
   const hideName = kind === "ranked" && !finished;
   const title = finished ? "CallDuel result" : "CallDuel challenge";
   const line = finished
-    ? `${duel?.creator_ms ?? "—"} ms vs ${duel?.opponent_ms ?? "—"} ms`
-    : `${hideName ? "Ranked rival" : creator} · ${kind} · 10 groups`;
+    ? `${duel?.creator_ms ?? "—"} vs ${duel?.opponent_ms ?? "—"}`
+    : `${hideName ? "Ranked rival" : creator} · ${kind}`;
+  const logo = await readFile(join(process.cwd(), "public/callduel-logo.png"));
+  const logoSrc = `data:image/png;base64,${logo.toString("base64")}`;
 
   return new ImageResponse(
     (
@@ -30,16 +34,19 @@ export default async function OpenGraphImage({ params }: { params: Promise<{ id:
           width: "100%",
           height: "100%",
           display: "flex",
-          flexDirection: "column",
-          justifyContent: "center",
-          padding: 72,
-          background: "#1a0d12",
-          color: "#f8eef2",
+          alignItems: "center",
+          gap: 28,
+          padding: 28,
+          background: "#07090d",
+          color: "#f4f7fb",
         }}
       >
-        <div style={{ fontSize: 28, letterSpacing: 4, color: "#f0a0b4" }}>CALLDUEL</div>
-        <div style={{ fontSize: 72, fontWeight: 700, marginTop: 18 }}>{title}</div>
-        <div style={{ fontSize: 36, marginTop: 24, color: "#e7c9d2" }}>{line}</div>
+        <img src={logoSrc} width={220} height={220} alt="" />
+        <div style={{ display: "flex", flexDirection: "column" }}>
+          <div style={{ fontSize: 22, letterSpacing: 3, color: "#a3ff12" }}>CALLDUEL</div>
+          <div style={{ fontSize: 40, fontWeight: 700, marginTop: 10 }}>{title}</div>
+          <div style={{ fontSize: 24, marginTop: 14, color: "#9ad7e6" }}>{line}</div>
+        </div>
       </div>
     ),
     size,
