@@ -7,6 +7,7 @@ import { readSession } from "@/lib/session";
 import { isTelegramUser, rankedAssetFor } from "@/lib/stake";
 import { treasuryAddress } from "@/lib/solana-server";
 import { telegramDepositQuote } from "@/lib/telegram-deposit";
+import { tonTreasuryConfigured } from "@/lib/ton-server";
 
 export async function GET(request: Request) {
   const blocked = await blockedCountryResponse(request);
@@ -80,7 +81,7 @@ export async function POST(request: Request) {
     }
     if (session.guest || (!isTelegramUser(session.userKey) && !session.paymentWallet)) {
       const error = isTelegramUser(session.userKey)
-        ? "Sign in with Telegram to pay the SOL entry."
+        ? "Sign in with Telegram to pay the TON entry."
         : "Ranked duels need a connected wallet. Open CallDuel in Cherry to pay the entry.";
       return Response.json({ error }, { status: 403 });
     }
@@ -89,7 +90,7 @@ export async function POST(request: Request) {
     }
     const asset = rankedAssetFor(session.userKey, body.stakeAsset);
     if (typeof asset !== "string") return Response.json({ error: asset.error }, { status: 403 });
-    if (!treasuryAddress()) {
+    if (isTelegramUser(session.userKey) ? !tonTreasuryConfigured() : !treasuryAddress()) {
       return Response.json({ error: "Paid duels are not open yet. Practice and free duels still are." }, { status: 409 });
     }
     quote = await quoteRankedEntry({
@@ -112,7 +113,7 @@ export async function POST(request: Request) {
   return Response.json({
     duel: duel ? await duelCard(duel, session.userKey) : null,
     payment: paid && quote && !("error" in quote) && duel
-      ? quote.asset === "sol"
+      ? quote.asset === "ton" || quote.asset === "sol"
         ? await telegramDepositQuote(duel.id, quote.amount, "creator", session.userKey)
         : {
             treasury: treasuryAddress(),

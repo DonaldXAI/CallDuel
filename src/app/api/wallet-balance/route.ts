@@ -14,7 +14,7 @@ export async function GET(request: Request) {
   const wallet = session.paymentWallet ?? session.wallet;
   if (session.guest || !wallet) {
     const error = isTelegramUser(session.userKey)
-      ? "Connect a Solana wallet to pay the SOL or USDC entry."
+      ? "Telegram ranked duels use a TON deposit address."
       : "Paid duels open inside Cherry, with your wallet already connected.";
     return Response.json({ error }, { status: 403 });
   }
@@ -24,6 +24,7 @@ export async function GET(request: Request) {
   try {
     if (isTelegramUser(session.userKey)) {
       const asset = telegramAsset(parseStakeAsset(new URL(request.url).searchParams.get("asset")) ?? "sol") ?? "sol";
+      if (asset === "ton") return Response.json({ error: "Telegram ranked duels use a TON deposit address." }, { status: 409 });
       const balance = await walletStakeBalance(wallet, asset);
       return Response.json({ ...balance, asset });
     }

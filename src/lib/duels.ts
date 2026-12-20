@@ -6,6 +6,7 @@ import { compareGameScores, gameMeta, parseGameType, type GameType } from "@/lib
 import { findTreasuryTransfer, sendRhiveFromTreasury, treasuryAddress } from "@/lib/solana-server";
 import { parseStakeAsset, playPlatform, samePlatform, winnerStake, type StakeAsset } from "@/lib/stake";
 import { findTelegramTreasuryTransfer, sendTelegramStakeFromTreasury, telegramAsset } from "@/lib/stake-server";
+import { findTonTransfer, sendTonFromTreasury, tonTreasuryConfigured } from "@/lib/ton-server";
 import type { SessionUser } from "@/lib/session";
 
 export type DuelRow = {
@@ -227,6 +228,14 @@ async function lockedPay(
   await withDuelLock(id, run);
 }
 
+async function tonNanoFor(duel: DuelRow, role: "creator" | "opponent"): Promise<bigint> {
+  const { tonDepositNano } = await import("@/lib/telegram-deposit");
+  const owner = role === "creator" ? duel.creator_key : duel.opponent_key;
+  const nano = await tonDepositNano(duel.id, role, owner);
+  if (!nano || nano <= BigInt(0)) throw new Error("TON deposit amount missing");
+  return nano;
+}
+
 async function payFromTreasury(input: {
   to: string;
   amountRhive: number;
@@ -234,8 +243,21 @@ async function payFromTreasury(input: {
   notBefore: Date;
   knownSig: string | null;
   memo: string;
+  nano?: bigint;
 }): Promise<string> {
   if (input.knownSig) return input.knownSig;
+  if (input.asset === "ton") {
+    const nano = input.nano ?? BigInt(Math.round(input.amountRhive));
+    if (nano <= BigInt(0)) throw new Error("TON payout amount missing");
+    const found = await findTonTransfer({
+      to: input.to,
+      nano,
+      comment: input.memo,
+      notBefore: input.notBefore,
+    });
+    if (found) return found;
+    return sendTonFromTreasury(input.to, nano, input.memo);
+  }
   const telegram = telegramAsset(input.asset ?? "rhive");
   if (telegram) {
     const found = await findTelegramTreasuryTransfer({
@@ -320,9 +342,9 @@ export async function expireStaleDuels() {
       where status = 'awaiting_payment' and expires_at is not null and expires_at < now()`,
   );
   for (const duel of unpaid) {
-    if (duelStakeAsset(duel) === "sol") {
-      const { reclaimSolDeposit } = await import("@/lib/telegram-deposit");
-      await reclaimSolDeposit(duel, "creator");
+    if (duelStakeAsset(duel) === "sol" || duelStakeAsset(duel) === "ton") {
+      const { reclaimTelegramDeposit } = await import("@/lib/telegram-deposit");
+      await reclaimTelegramDeposit(duel, "creator");
     }
     await sql(
       `update duels set status = 'cancelled', updated_at = now()
@@ -339,15 +361,19 @@ export async function expireStaleDuels() {
       const current = await getDuel(duel.id);
       if (!current || current.status !== "open") return;
       const stake = rankedEntry(current);
-      if (stake > 0 && current.creator_sig && current.creator_wallet && treasuryAddress()) {
+      const asset = duelStakeAsset(current);
+      const treasuryReady = asset === "ton" ? tonTreasuryConfigured() : Boolean(treasuryAddress());
+      if (stake > 0 && current.creator_sig && current.creator_wallet && treasuryReady) {
         try {
+          const nano = asset === "ton" ? await tonNanoFor(current, "creator") : undefined;
           const sig = await payFromTreasury({
             to: current.creator_wallet,
-            amountRhive: stake,
-            asset: duelStakeAsset(current),
+            amountRhive: nano ? Number(nano) : stake,
+            asset,
             notBefore: new Date(current.created_at),
             knownSig: current.refund_sig,
             memo: settlementMemo(current.id, "entry-refund"),
+            nano,
           });
           await sql(
             `update duels set status = 'expired', refund_sig = $2, updated_at = now()
@@ -399,15 +425,19 @@ export async function expireStaleDuels() {
       const current = await getDuel(duel.id);
       if (!current || current.status !== "refund_pending") return;
       const stake = rankedEntry(current);
-      if (stake > 0 && current.creator_wallet && treasuryAddress()) {
+      const asset = duelStakeAsset(current);
+      const treasuryReady = asset === "ton" ? tonTreasuryConfigured() : Boolean(treasuryAddress());
+      if (stake > 0 && current.creator_wallet && treasuryReady) {
         try {
+          const nano = asset === "ton" ? await tonNanoFor(current, "creator") : undefined;
           const sig = await payFromTreasury({
             to: current.creator_wallet,
-            amountRhive: stake,
-            asset: duelStakeAsset(current),
+            amountRhive: nano ? Number(nano) : stake,
+            asset,
             notBefore: new Date(current.created_at),
             knownSig: current.refund_sig,
             memo: settlementMemo(current.id, "entry-refund"),
+            nano,
           });
           await sql(
             `update duels set status = 'expired', refund_sig = $2, updated_at = now() where id = $1 and status = 'refund_pending'`,
@@ -988,17 +1018,21 @@ export async function settle(id: string) {
     const split = asset === "rhive"
       ? { winner: stake * 2 - Math.round(stake * 2 * COMMISSION_BPS) / 10_000 }
       : winnerStake(stake, asset);
+    const creatorNano = asset === "ton" ? await tonNanoFor(duel, "creator") : undefined;
+    const opponentNano = asset === "ton" ? await tonNanoFor(duel, "opponent") : undefined;
+    const winnerNano = creatorNano && opponentNano ? ((creatorNano + opponentNano) * BigInt(9000)) / BigInt(10000) : undefined;
     const notBefore = new Date(duel.created_at);
     try {
       if (!duel.winner_key) {
         if (!duel.creator_wallet || !duel.opponent_wallet) throw new Error("Refund wallet missing");
         const creatorSig = await payFromTreasury({
           to: duel.creator_wallet,
-          amountRhive: stake,
+          amountRhive: creatorNano ? Number(creatorNano) : stake,
           asset: duelStakeAsset(duel),
           notBefore,
           knownSig: duel.creator_refund_sig,
           memo: settlementMemo(id, "creator-refund"),
+          nano: creatorNano,
         });
         await sql(
           `update duels set creator_refund_sig = $2, updated_at = now() where id = $1 and creator_refund_sig is null`,
@@ -1007,11 +1041,12 @@ export async function settle(id: string) {
         const current = await getDuel(id);
         const opponentSig = await payFromTreasury({
           to: duel.opponent_wallet,
-          amountRhive: stake,
+          amountRhive: opponentNano ? Number(opponentNano) : stake,
           asset: duelStakeAsset(duel),
           notBefore,
           knownSig: current?.opponent_refund_sig ?? null,
           memo: settlementMemo(id, "opponent-refund"),
+          nano: opponentNano,
         });
         await sql(
           `update duels set opponent_refund_sig = $2, updated_at = now() where id = $1 and opponent_refund_sig is null`,
@@ -1024,11 +1059,12 @@ export async function settle(id: string) {
       if (!winnerWallet) throw new Error("Winner wallet missing");
       const sig = await payFromTreasury({
         to: winnerWallet,
-        amountRhive: split.winner,
+        amountRhive: winnerNano ? Number(winnerNano) : split.winner,
         asset,
         notBefore,
         knownSig: duel.payout_sig,
         memo: settlementMemo(id, "payout"),
+        nano: winnerNano,
       });
       await sql(
         `update duels set status = 'done', payout_sig = $2, updated_at = now() where id = $1 and status = 'paying'`,
@@ -1054,19 +1090,23 @@ export async function cancelOpen(id: string, user: SessionUser) {
     return { error: "This duel can no longer be cancelled." };
   }
   const stake = rankedEntry(duel);
-  if (stake > 0 && !duel.creator_sig && duelStakeAsset(duel) === "sol") {
-    const { reclaimSolDeposit } = await import("@/lib/telegram-deposit");
-    await reclaimSolDeposit(duel, "creator");
+  if (stake > 0 && !duel.creator_sig && (duelStakeAsset(duel) === "sol" || duelStakeAsset(duel) === "ton")) {
+    const { reclaimTelegramDeposit } = await import("@/lib/telegram-deposit");
+    await reclaimTelegramDeposit(duel, "creator");
   }
-  if (stake > 0 && duel.creator_sig && duel.creator_wallet && treasuryAddress()) {
+  const cancelAsset = duelStakeAsset(duel);
+  const cancelTreasury = cancelAsset === "ton" ? tonTreasuryConfigured() : Boolean(treasuryAddress());
+  if (stake > 0 && duel.creator_sig && duel.creator_wallet && cancelTreasury) {
     try {
+      const nano = cancelAsset === "ton" ? await tonNanoFor(duel, "creator") : undefined;
       const sig = await payFromTreasury({
         to: duel.creator_wallet,
-        amountRhive: stake,
-        asset: duelStakeAsset(duel),
+        amountRhive: nano ? Number(nano) : stake,
+        asset: cancelAsset,
         notBefore: new Date(duel.created_at),
         knownSig: duel.refund_sig,
         memo: settlementMemo(duel.id, "entry-refund"),
+        nano,
       });
       await sql(
         `update duels set status = 'cancelled', refund_sig = $2, updated_at = now()

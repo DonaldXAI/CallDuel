@@ -14,7 +14,8 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   }
   const { id } = await context.params;
   const duel = await getDuel(id);
-  if (!duel || duelStakeAsset(duel) !== "sol" || rankedEntry(duel) <= 0) {
+  const asset = duel ? duelStakeAsset(duel) : null;
+  if (!duel || (asset !== "sol" && asset !== "ton") || rankedEntry(duel) <= 0) {
     return Response.json({ error: "This duel has no deposit address." }, { status: 404 });
   }
   const creatorWaiting = duel.creator_key === session.userKey && duel.status === "awaiting_payment" && !duel.creator_sig;

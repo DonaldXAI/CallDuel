@@ -72,8 +72,8 @@ export function OddOneOut({
         method: "POST",
         body: JSON.stringify({ value: index }),
       });
-      if (body.play.done && body.duel) {
-        await onDone(body.duel);
+      if (body.play.done) {
+        await onDone(body.duel ?? { id: duelId });
         return;
       }
       setPlay(body.play);

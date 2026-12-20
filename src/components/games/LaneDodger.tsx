@@ -65,8 +65,8 @@ export function LaneDodger({
           setHit(true);
           window.setTimeout(() => setHit(false), 220);
         }
-        if (body.play.done && body.duel) {
-          await onDoneRef.current(body.duel);
+        if (body.play.done) {
+          await onDoneRef.current(body.duel ?? { id: duelId });
           return;
         }
         if (pendingLane.current === null && nextLane === null) return;

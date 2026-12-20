@@ -58,8 +58,8 @@ export function NumberSprint({
         method: "POST",
         body: JSON.stringify({ value }),
       });
-      if (body.play.done && body.duel) {
-        await onDone(body.duel);
+      if (body.play.done) {
+        await onDone(body.duel ?? { id: duelId });
         return;
       }
       setPlay(body.play);

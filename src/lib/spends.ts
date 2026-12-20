@@ -29,7 +29,7 @@ export async function recordSpend(input: {
   userKey: string;
   wallet: string;
   baseUnits: bigint;
-  stakeAsset?: "rhive" | "sol" | "usdc";
+  stakeAsset?: "rhive" | "sol" | "usdc" | "ton";
 }) {
   const asset = input.stakeAsset ?? "rhive";
   await sql(
@@ -48,15 +48,15 @@ export async function recordSpend(input: {
   );
 }
 
-export async function telegramSpendsToday(wallet: string): Promise<Array<{ asset: "sol" | "usdc"; baseUnits: bigint }>> {
+export async function telegramSpendsToday(wallet: string): Promise<Array<{ asset: "sol" | "usdc" | "ton"; baseUnits: bigint }>> {
   const rows = await sql<{ stake_asset: string; stake_base_units: string }>(
     `select stake_asset, stake_base_units::text as stake_base_units from spends
-      where wallet = $1 and stake_asset in ('sol', 'usdc')
+      where wallet = $1 and stake_asset in ('sol', 'usdc', 'ton')
         and created_at >= date_trunc('day', now() at time zone 'utc')`,
     [wallet],
   );
   return rows.flatMap((row) => {
-    if (row.stake_asset !== "sol" && row.stake_asset !== "usdc") return [];
+    if (row.stake_asset !== "sol" && row.stake_asset !== "usdc" && row.stake_asset !== "ton") return [];
     return [{ asset: row.stake_asset, baseUnits: BigInt(row.stake_base_units) }];
   });
 }

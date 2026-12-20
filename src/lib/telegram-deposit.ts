@@ -9,6 +9,18 @@ import { treasuryAddress } from "@/lib/solana-server";
 import { recordSpend, signatureUsed } from "@/lib/spends";
 import { formatStake, stakeBaseUnits } from "@/lib/stake";
 import { findSolEntryDeposit, readSolDeposit, refundSolDeposit, solDepositMemo, solPayUrl, sweepSolDeposit } from "@/lib/stake-server";
+import {
+  formatTonAmount,
+  newTonDepositKey,
+  packTonSecret,
+  readTonDeposit,
+  refundTonDeposit,
+  sweepTonDeposit,
+  tonPayUrl,
+  tonTreasuryConfigured,
+  tonUsdPrice,
+  usdToNano,
+} from "@/lib/ton-server";
 
 export type DepositRole = "creator" | "opponent";
 
@@ -19,6 +31,8 @@ type DepositRow = {
   address: string;
   secret_enc: string;
   amount_lamports: string | number;
+  amount_usd: string | number | null;
+  chain: string | null;
   status: string;
   payer: string | null;
   pay_sig: string | null;
@@ -45,20 +59,20 @@ async function decryptSecret(payload: string) {
 
 async function depositRow(duelId: string, role: DepositRole, userKey: string) {
   const rows = await sql<DepositRow>(
-    `select duel_id, role, user_key, address, secret_enc, amount_lamports, status, payer, pay_sig, sweep_sig
+    `select duel_id, role, user_key, address, secret_enc, amount_lamports, amount_usd, chain, status, payer, pay_sig, sweep_sig
        from telegram_deposits where duel_id = $1 and role = $2 and user_key = $3`,
     [duelId, role, userKey],
   );
   return rows[0] ?? null;
 }
 
-async function allocateDeposit(duelId: string, role: DepositRole, userKey: string, amount: number) {
+async function allocateSolDeposit(duelId: string, role: DepositRole, userKey: string, amount: number) {
   const existing = await depositRow(duelId, role, userKey);
   if (existing) return existing;
   const keypair = Keypair.generate();
   await sql(
-    `insert into telegram_deposits (duel_id, role, user_key, address, secret_enc, amount_lamports)
-     values ($1, $2, $3, $4, $5, $6)
+    `insert into telegram_deposits (duel_id, role, user_key, address, secret_enc, amount_lamports, chain)
+     values ($1, $2, $3, $4, $5, $6, 'sol')
      on conflict (duel_id, role, user_key) do nothing`,
     [duelId, role, userKey, keypair.publicKey.toBase58(), await encryptSecret(keypair.secretKey), stakeBaseUnits("sol", amount).toString()],
   );
@@ -67,23 +81,79 @@ async function allocateDeposit(duelId: string, role: DepositRole, userKey: strin
   return stored;
 }
 
+async function allocateTonDeposit(duelId: string, role: DepositRole, userKey: string, amountUsd: number) {
+  const existing = await depositRow(duelId, role, userKey);
+  if (existing) return existing;
+  const price = await tonUsdPrice();
+  if (price === null) throw new Error("TON price is unavailable. Try a ranked duel again shortly.");
+  const nano = usdToNano(amountUsd, price);
+  const wallet = await newTonDepositKey();
+  await sql(
+    `insert into telegram_deposits (duel_id, role, user_key, address, secret_enc, amount_lamports, amount_usd, chain)
+     values ($1, $2, $3, $4, $5, $6, $7, 'ton')
+     on conflict (duel_id, role, user_key) do nothing`,
+    [duelId, role, userKey, wallet.address, await encryptSecret(packTonSecret(wallet)), nano.toString(), amountUsd],
+  );
+  const stored = await depositRow(duelId, role, userKey);
+  if (!stored) throw new Error("Could not create the deposit address.");
+  return stored;
+}
+
 export async function telegramDepositQuote(duelId: string, amount: number, role: DepositRole, userKey: string) {
-  if (!treasuryAddress()) return null;
-  const deposit = await allocateDeposit(duelId, role, userKey, amount);
-  const payUrl = solPayUrl(deposit.address, amount);
+  const duel = await getDuel(duelId);
+  const asset = duel ? duelStakeAsset(duel) : "ton";
+  if (asset === "sol") {
+    if (!treasuryAddress()) return null;
+    const deposit = await allocateSolDeposit(duelId, role, userKey, amount);
+    const payUrl = solPayUrl(deposit.address, amount);
+    const qr = await QRCode.toDataURL(payUrl, { margin: 1, width: 240, errorCorrectionLevel: "M" });
+    return {
+      treasury: deposit.address,
+      mint: "SOL",
+      stakeAsset: "sol" as const,
+      amountRhive: amount,
+      decimals: 9,
+      baseUnits: stakeBaseUnits("sol", amount).toString(),
+      label: `Enter ranked duel: deposit ${formatStake(amount, "sol")}`,
+      deposit: true,
+      payUrl,
+      qr,
+    };
+  }
+  if (asset !== "ton" || !tonTreasuryConfigured()) return null;
+  const deposit = await allocateTonDeposit(duelId, role, userKey, amount);
+  const nano = BigInt(deposit.amount_lamports);
+  const payUrl = tonPayUrl(deposit.address, nano, `callduel:${duelId}`);
   const qr = await QRCode.toDataURL(payUrl, { margin: 1, width: 240, errorCorrectionLevel: "M" });
   return {
     treasury: deposit.address,
-    mint: "SOL",
-    stakeAsset: "sol" as const,
+    mint: "TON",
+    stakeAsset: "ton" as const,
     amountRhive: amount,
+    tonAmount: formatTonAmount(nano),
     decimals: 9,
-    baseUnits: stakeBaseUnits("sol", amount).toString(),
-    label: `Enter ranked duel: deposit ${formatStake(amount, "sol")}`,
+    baseUnits: nano.toString(),
+    label: `Enter ranked duel: deposit ${formatStake(amount, "ton")}`,
     deposit: true,
     payUrl,
     qr,
   };
+}
+
+export async function tonDepositNano(duelId: string, role: DepositRole, userKey: string | null): Promise<bigint | null> {
+  if (!userKey) return null;
+  const row = await depositRow(duelId, role, userKey);
+  if (!row || row.chain !== "ton") return null;
+  return BigInt(row.amount_lamports);
+}
+
+function depositChain(row: DepositRow | null, duel: DuelRow): "sol" | "ton" {
+  if (row?.chain === "ton" || duelStakeAsset(duel) === "ton") return "ton";
+  return "sol";
+}
+
+function usdCents(amount: number): bigint {
+  return BigInt(Math.round(amount * 100));
 }
 
 async function takeDeposit(duel: DuelRow, role: DepositRole, userKey: string) {
@@ -92,11 +162,14 @@ async function takeDeposit(duel: DuelRow, role: DepositRole, userKey: string) {
     return { signature: row.pay_sig, payer: row.payer, lamports: 0, row, legacy: false };
   }
   if (row) {
-    const found = await readSolDeposit(row.address, rankedEntry(duel), new Date(duel.created_at));
+    const found = depositChain(row, duel) === "ton"
+      ? await readTonDeposit(row.address, BigInt(row.amount_lamports), new Date(duel.created_at)).then((item) => item ? { signature: item.signature, payer: item.payer, lamports: Number(item.nano) } : null)
+      : await readSolDeposit(row.address, rankedEntry(duel), new Date(duel.created_at));
     if (!found) return null;
     if (await signatureUsed(found.signature) && row.pay_sig !== found.signature) return null;
     return { ...found, row, legacy: false };
   }
+  if (duelStakeAsset(duel) === "ton") return null;
   const found = await findSolEntryDeposit({
     memo: solDepositMemo(duel.id, role),
     amount: rankedEntry(duel),
@@ -109,7 +182,10 @@ async function takeDeposit(duel: DuelRow, role: DepositRole, userKey: string) {
 async function sweepIfNeeded(row: DepositRow) {
   if (row.sweep_sig || row.status === "refunded" || row.status === "swept") return;
   try {
-    const signature = await sweepSolDeposit(await decryptSecret(row.secret_enc));
+    const secret = await decryptSecret(row.secret_enc);
+    const signature = row.chain === "ton"
+      ? await sweepTonDeposit(secret, `callduel:sweep:${row.duel_id}:${row.role}`)
+      : await sweepSolDeposit(secret);
     if (!signature) {
       if (row.pay_sig) {
         await sql(
@@ -132,7 +208,7 @@ async function sweepIfNeeded(row: DepositRow) {
 
 export async function sweepOpenDeposits() {
   const rows = await sql<DepositRow>(
-    `select duel_id, role, user_key, address, secret_enc, amount_lamports, status, payer, pay_sig, sweep_sig
+    `select duel_id, role, user_key, address, secret_enc, amount_lamports, amount_usd, chain, status, payer, pay_sig, sweep_sig
        from telegram_deposits
       where status = 'received' and sweep_sig is null
       limit 10`,
@@ -142,7 +218,7 @@ export async function sweepOpenDeposits() {
 
 async function reclaimExpiredOpponentDeposits() {
   const rows = await sql<DepositRow & { created_at: string; entry_amount_rhive: string | number; stake_asset: string | null }>(
-    `select d.duel_id, d.role, d.user_key, d.address, d.secret_enc, d.amount_lamports, d.status, d.payer, d.pay_sig, d.sweep_sig,
+    `select d.duel_id, d.role, d.user_key, d.address, d.secret_enc, d.amount_lamports, d.amount_usd, d.chain, d.status, d.payer, d.pay_sig, d.sweep_sig,
             duels.created_at, duels.entry_amount_rhive, duels.stake_asset
        from telegram_deposits d
        join duels on duels.id = d.duel_id
@@ -159,7 +235,7 @@ async function reclaimExpiredOpponentDeposits() {
   );
   for (const row of rows) {
     const duel = await getDuel(row.duel_id);
-    if (duel) await reclaimSolDeposit(duel, "opponent", row.user_key);
+    if (duel) await reclaimTelegramDeposit(duel, "opponent", row.user_key);
   }
 }
 
@@ -169,24 +245,35 @@ export async function maintainTelegramDeposits() {
 }
 
 export async function reclaimSolDeposit(duel: DuelRow, role: DepositRole, userKey?: string) {
-  if (duelStakeAsset(duel) !== "sol" || rankedEntry(duel) <= 0) return;
+  await reclaimTelegramDeposit(duel, role, userKey);
+}
+
+export async function reclaimTelegramDeposit(duel: DuelRow, role: DepositRole, userKey?: string) {
+  const asset = duelStakeAsset(duel);
+  if ((asset !== "sol" && asset !== "ton") || rankedEntry(duel) <= 0) return;
   const owner = userKey ?? (role === "creator" ? duel.creator_key : duel.reserved_by);
   if (!owner) return;
   const found = await takeDeposit(duel, role, owner);
   if (!found) return;
+  const refundAmount = asset === "ton" ? Number(found.row?.amount_lamports ?? found.lamports) : rankedEntry(duel);
   if (found.legacy || found.row?.sweep_sig) {
     await queueOrphanRefund({
       signature: found.signature,
       duelId: duel.id,
       wallet: found.payer,
-      amountRhive: rankedEntry(duel),
-      stakeAsset: "sol",
+      amountRhive: refundAmount,
+      stakeAsset: asset,
     });
     return;
   }
   if (!found.row) return;
   try {
-    await refundSolDeposit(await decryptSecret(found.row.secret_enc), found.payer, rankedEntry(duel));
+    const secret = await decryptSecret(found.row.secret_enc);
+    if (asset === "ton") {
+      await refundTonDeposit(secret, found.payer, BigInt(found.row.amount_lamports), `callduel:refund:${duel.id}:${role}`);
+    } else {
+      await refundSolDeposit(secret, found.payer, rankedEntry(duel));
+    }
     await sql(
       `update telegram_deposits set status = 'refunded', payer = $4, pay_sig = $5
         where duel_id = $1 and role = $2 and user_key = $3`,
@@ -197,8 +284,8 @@ export async function reclaimSolDeposit(duel: DuelRow, role: DepositRole, userKe
       signature: found.signature,
       duelId: duel.id,
       wallet: found.payer,
-      amountRhive: rankedEntry(duel),
-      stakeAsset: "sol",
+      amountRhive: refundAmount,
+      stakeAsset: asset,
     });
   }
 }
@@ -216,29 +303,30 @@ export async function acceptCreatorDeposit(session: SessionUser, duel: DuelRow) 
     return { error: "This duel is not waiting for your deposit.", status: 409 as const };
   }
   if (duel.creator_sig) return { duel };
-  if (duel.status !== "awaiting_payment" || duelStakeAsset(duel) !== "sol") {
+  const asset = duelStakeAsset(duel);
+  if (duel.status !== "awaiting_payment" || (asset !== "sol" && asset !== "ton")) {
     return { error: "This duel is not waiting for your deposit.", status: 409 as const };
   }
   const found = await takeDeposit(duel, "creator", session.userKey);
   if (!found) return { pending: true as const };
-  const dailyError = await telegramDailyCapError(found.payer, "sol", rankedEntry(duel));
+  const dailyError = await telegramDailyCapError(found.payer, asset, rankedEntry(duel));
   if (dailyError) {
-    await reclaimSolDeposit(duel, "creator", session.userKey);
+    await reclaimTelegramDeposit(duel, "creator", session.userKey);
     return { error: dailyError, status: 409 as const };
   }
   await recordSpend({
     signature: found.signature,
     userKey: session.userKey,
     wallet: found.payer,
-    baseUnits: stakeBaseUnits("sol", rankedEntry(duel)),
-    stakeAsset: "sol",
+    baseUnits: asset === "ton" ? usdCents(rankedEntry(duel)) : stakeBaseUnits("sol", rankedEntry(duel)),
+    stakeAsset: asset,
   });
   if (found.row) await markReceived(found.row, found.payer, found.signature);
   const opened = await markCreatorPaid(duel.id, found.signature, found.payer);
   const fresh = await getDuel(duel.id);
   if (!opened || fresh?.creator_sig !== found.signature) {
-    await reclaimSolDeposit(duel, "creator", session.userKey);
-    return { error: `This duel can no longer take that deposit. Your ${formatStake(rankedEntry(duel), "sol")} entry is being refunded.`, status: 409 as const };
+    await reclaimTelegramDeposit(duel, "creator", session.userKey);
+    return { error: `This duel can no longer take that deposit. Your ${formatStake(rankedEntry(duel), asset)} entry is being refunded.`, status: 409 as const };
   }
   if (found.row) await sweepIfNeeded({ ...found.row, status: "received", payer: found.payer, pay_sig: found.signature });
   return { duel: fresh };
@@ -250,34 +338,35 @@ export async function acceptOpponentDeposit(session: SessionUser, duel: DuelRow,
   }
   if (duel.opponent_sig && duel.opponent_key === session.userKey) return { duel };
   const reserved = duel.reserved_by === session.userKey && duel.reserved_until && new Date(duel.reserved_until).getTime() > Date.now();
-  if (!reserved || duel.status !== "open" || duelStakeAsset(duel) !== "sol") {
+  const asset = duelStakeAsset(duel);
+  if (!reserved || duel.status !== "open" || (asset !== "sol" && asset !== "ton")) {
     return { error: "Ranked duels are matched automatically. Use Find match.", status: 409 as const };
   }
   const found = await takeDeposit(duel, "opponent", session.userKey);
   if (!found) return { pending: true as const };
   if (duel.creator_wallet && found.payer === duel.creator_wallet) {
-    await reclaimSolDeposit(duel, "opponent", session.userKey);
+    await reclaimTelegramDeposit(duel, "opponent", session.userKey);
     return { error: "The same wallet cannot play both sides of a duel. The deposit is being refunded.", status: 409 as const };
   }
-  const dailyError = await telegramDailyCapError(found.payer, "sol", rankedEntry(duel));
+  const dailyError = await telegramDailyCapError(found.payer, asset, rankedEntry(duel));
   if (dailyError) {
-    await reclaimSolDeposit(duel, "opponent", session.userKey);
+    await reclaimTelegramDeposit(duel, "opponent", session.userKey);
     return { error: dailyError, status: 409 as const };
   }
   await recordSpend({
     signature: found.signature,
     userKey: session.userKey,
     wallet: found.payer,
-    baseUnits: stakeBaseUnits("sol", rankedEntry(duel)),
-    stakeAsset: "sol",
+    baseUnits: asset === "ton" ? usdCents(rankedEntry(duel)) : stakeBaseUnits("sol", rankedEntry(duel)),
+    stakeAsset: asset,
   });
   if (found.row) await markReceived(found.row, found.payer, found.signature);
   const joined = await joinDuel(duel.id, session, found.signature, netHash, found.payer);
   if ("error" in joined && joined.error) {
     const fresh = await getDuel(duel.id);
     if (fresh?.opponent_sig === found.signature && fresh.opponent_key === session.userKey) return { duel: fresh };
-    await reclaimSolDeposit(duel, "opponent", session.userKey);
-    return { error: `That duel is no longer open. Your ${formatStake(rankedEntry(duel), "sol")} entry is being refunded.`, status: 409 as const };
+    await reclaimTelegramDeposit(duel, "opponent", session.userKey);
+    return { error: `That duel is no longer open. Your ${formatStake(rankedEntry(duel), asset)} entry is being refunded.`, status: 409 as const };
   }
   if (found.row) await sweepIfNeeded({ ...found.row, status: "received", payer: found.payer, pay_sig: found.signature });
   return { duel: joined.duel };

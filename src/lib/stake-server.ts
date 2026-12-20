@@ -71,7 +71,7 @@ async function solPriceUsd(): Promise<number | null> {
 }
 
 export async function stakeUsdValue(asset: TelegramStakeAsset, amount: number): Promise<number | string> {
-  if (asset === "usdc") return amount;
+  if (asset === "usdc" || asset === "ton") return amount;
   const price = await solPriceUsd();
   if (price === null) return "SOL price is unavailable. Try a ranked duel again shortly.";
   return amount * price;
@@ -397,7 +397,7 @@ export async function findSolEntryDeposit(input: {
 }
 
 export function telegramAsset(asset: StakeAsset | null | undefined): TelegramStakeAsset | null {
-  return asset === "sol" || asset === "usdc" ? asset : null;
+  return asset === "sol" || asset === "usdc" || asset === "ton" ? asset : null;
 }
 
 export function stakePayLabel(asset: TelegramStakeAsset, amount: number): string {

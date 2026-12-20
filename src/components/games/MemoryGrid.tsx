@@ -69,8 +69,8 @@ export function MemoryGrid({
         method: "POST",
         body: JSON.stringify({ value: tile }),
       });
-      if (body.play.done && body.duel) {
-        await onDone(body.duel);
+      if (body.play.done) {
+        await onDone(body.duel ?? { id: duelId });
         return;
       }
       const advanced = body.play.round !== play.round;

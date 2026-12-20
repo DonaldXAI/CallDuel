@@ -59,8 +59,8 @@ export function StopTimer({
         method: "POST",
         body: JSON.stringify({ action: "stop" }),
       });
-      if (body.play.done && body.duel) {
-        await onDone(body.duel);
+      if (body.play.done) {
+        await onDone(body.duel ?? { id: duelId });
         return;
       }
       roundStarted.current = performance.now();

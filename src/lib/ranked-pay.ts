@@ -14,14 +14,13 @@ import {
   type StakeAsset,
 } from "@/lib/stake";
 import {
-  assertTelegramEntryWithinLimit,
-  ensureTelegramTreasury,
   stakeUsdValue,
   telegramAsset,
   verifyTelegramEntryPayment,
 } from "@/lib/stake-server";
 import { telegramSpendsToday } from "@/lib/spends";
 import { MAX_DAILY_OUTFLOW_USD } from "@/lib/cherry";
+import { ensureTonTreasury, tonUsdPrice } from "@/lib/ton-server";
 
 export type RankedQuote = {
   asset: StakeAsset;
@@ -71,38 +70,39 @@ export async function quoteRankedEntry(input: {
   }
 
   const telegram = telegramAsset(asset);
-  if (!telegram) return { error: "Ranked duels use SOL.", status: 400 };
-  const amount = parseStakeAmount(telegram, input.requestedAmount ?? null);
-  const amountError = stakeAmountError(telegram, amount);
+  if (!telegram || telegram === "sol" || telegram === "usdc") return { error: "Ranked duels use TON.", status: 400 };
+  const amount = parseStakeAmount("ton", input.requestedAmount ?? null);
+  const amountError = stakeAmountError("ton", amount);
   if (amountError || amount === null) return { error: amountError ?? "Enter a ranked entry.", status: 400 };
-  const limitError = await assertTelegramEntryWithinLimit(telegram, amount);
-  if (limitError) return { error: limitError, status: 409 };
-  const treasuryError = await ensureTelegramTreasury(telegram);
+  if (amount > 1000) return { error: "Ranked entry must be at most $1,000.", status: 409 };
+  const price = await tonUsdPrice();
+  if (price === null) return { error: "TON price is unavailable. Try a ranked duel again shortly.", status: 409 };
+  const treasuryError = await ensureTonTreasury();
   if (treasuryError) return { error: treasuryError, status: 409 };
-  if (input.wallet) {
-    const dailyError = await telegramDailyCapError(input.wallet, telegram, amount);
-    if (dailyError) return { error: dailyError, status: 409 };
-  }
 
   return {
-    asset: telegram,
+    asset: "ton",
     amount,
-    mint: stakeMint(telegram),
-    decimals: stakeDecimals(telegram),
-    baseUnits: stakeBaseUnits(telegram, amount).toString(),
-    label: `Enter ranked duel: pay ${formatStake(amount, telegram)}`,
+    mint: stakeMint("ton"),
+    decimals: 9,
+    baseUnits: stakeBaseUnits("ton", amount).toString(),
+    label: `Enter ranked duel: pay ${formatStake(amount, "ton")}`,
   };
 }
 
-export async function telegramDailyCapError(wallet: string, asset: "sol" | "usdc", amount: number): Promise<string | null> {
+export async function telegramDailyCapError(wallet: string, asset: "sol" | "usdc" | "ton", amount: number): Promise<string | null> {
   let spentUsd = 0;
   for (const row of await telegramSpendsToday(wallet)) {
+    if (row.asset === "ton") {
+      spentUsd += Number(row.baseUnits) / 100;
+      continue;
+    }
     const units = Number(row.baseUnits) / 10 ** stakeDecimals(row.asset);
     const usd = await stakeUsdValue(row.asset, units);
     if (typeof usd === "string") return usd;
     spentUsd += usd;
   }
-  const nextUsd = await stakeUsdValue(asset, amount);
+  const nextUsd = asset === "ton" ? amount : await stakeUsdValue(asset, amount);
   if (typeof nextUsd === "string") return nextUsd;
   if (spentUsd + nextUsd > MAX_DAILY_OUTFLOW_USD) return "This wallet is at today's entry cap. Try again tomorrow.";
   return null;
@@ -116,8 +116,8 @@ export async function verifyRankedPayment(input: {
 }): Promise<{ error: string } | { asset: StakeAsset; baseUnits: bigint }> {
   const asset = duelStakeAsset(input.duel);
   const amount = rankedEntry(input.duel);
-  if (isTelegramUser(input.userKey) && asset !== "sol") {
-    return { error: "Ranked duels use SOL." };
+  if (isTelegramUser(input.userKey) && asset !== "ton" && asset !== "sol") {
+    return { error: "Ranked duels use TON." };
   }
   if (!isTelegramUser(input.userKey) && asset !== "rhive") {
     return { error: "Ranked duels use $RHIVE." };
@@ -135,6 +135,7 @@ export async function verifyRankedPayment(input: {
   }
   const telegram = telegramAsset(asset);
   if (!telegram) return { error: "This duel has an unknown entry asset." };
+  if (telegram === "ton") return { error: "Telegram deposits are confirmed from the duel deposit address." };
   const problem = await verifyTelegramEntryPayment({
     signature: input.signature,
     payer: input.payer,

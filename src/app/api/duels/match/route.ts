@@ -5,6 +5,7 @@ import { ageAttested, hashNetwork, readSession } from "@/lib/session";
 import { isTelegramUser, rankedAssetFor } from "@/lib/stake";
 import { treasuryAddress } from "@/lib/solana-server";
 import { telegramDepositQuote } from "@/lib/telegram-deposit";
+import { tonTreasuryConfigured } from "@/lib/ton-server";
 
 export async function POST(request: Request) {
   const cross = assertSameOriginWrite(request);
@@ -14,7 +15,7 @@ export async function POST(request: Request) {
   const session = await readSession(request);
   if (!session) return Response.json({ error: "Sign in required" }, { status: 401 });
   if (session.guest || (!isTelegramUser(session.userKey) && !session.paymentWallet)) {
-    return Response.json({ error: isTelegramUser(session.userKey) ? "Sign in with Telegram to deposit the SOL entry." : "Ranked duels need a connected wallet. Open CallDuel in Cherry to pay the entry." }, { status: 403 });
+    return Response.json({ error: isTelegramUser(session.userKey) ? "Sign in with Telegram to deposit the TON entry." : "Ranked duels need a connected wallet. Open CallDuel in Cherry to pay the entry." }, { status: 403 });
   }
   const body = (await request.json().catch(() => ({}))) as { ageConfirmed?: boolean; entryAmountRhive?: number; stakeAsset?: string; gameType?: string };
   const gameType = body.gameType === "all" || body.gameType === undefined ? "all" : readGameType(body.gameType);
@@ -24,7 +25,7 @@ export async function POST(request: Request) {
   }
   const asset = rankedAssetFor(session.userKey, body.stakeAsset);
   if (typeof asset !== "string") return Response.json({ error: asset.error }, { status: 403 });
-  if (!treasuryAddress()) {
+  if (isTelegramUser(session.userKey) ? !tonTreasuryConfigured() : !treasuryAddress()) {
     return Response.json({ error: "Paid duels are not open yet. Practice and free duels still are." }, { status: 409 });
   }
   const quote = await quoteRankedEntry({
@@ -43,7 +44,7 @@ export async function POST(request: Request) {
   }
   return Response.json({
     duel: await duelCard(duel, session.userKey),
-    payment: quote.asset === "sol"
+    payment: quote.asset === "ton" || quote.asset === "sol"
       ? await telegramDepositQuote(duel.id, quote.amount, "opponent", session.userKey)
       : {
           treasury: treasuryAddress(),

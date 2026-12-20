@@ -1,0 +1,224 @@
+import { Address, beginCell, internal, SendMode, toNano } from "@ton/core";
+import { keyPairFromSeed, mnemonicNew, mnemonicToPrivateKey } from "@ton/crypto";
+import { TonClient, WalletContractV4 } from "@ton/ton";
+
+const FEE_RESERVE = toNano("0.05");
+const priceCache = globalThis as unknown as { tonUsd?: { price: number; at: number } };
+
+export type TonKey = {
+  publicKey: Buffer;
+  secretKey: Buffer;
+};
+
+function endpoint() {
+  return process.env.TONCENTER_ENDPOINT?.trim() || "https://toncenter.com/api/v2/jsonRPC";
+}
+
+function client() {
+  return new TonClient({
+    endpoint: endpoint(),
+    apiKey: process.env.TONCENTER_API_KEY?.trim() || undefined,
+    timeout: 15_000,
+  });
+}
+
+export function tonTreasuryConfigured(): boolean {
+  return Boolean(process.env.TON_TREASURY_MNEMONIC?.trim());
+}
+
+export async function tonTreasuryKey(): Promise<TonKey | null> {
+  const words = process.env.TON_TREASURY_MNEMONIC?.trim().split(/\s+/).filter(Boolean) ?? [];
+  if (words.length < 12) return null;
+  const keys = await mnemonicToPrivateKey(words);
+  return { publicKey: Buffer.from(keys.publicKey), secretKey: Buffer.from(keys.secretKey) };
+}
+
+export function tonWallet(publicKey: Buffer) {
+  return WalletContractV4.create({ workchain: 0, publicKey });
+}
+
+export function tonAddress(publicKey: Buffer): string {
+  return tonWallet(publicKey).address.toString({ bounceable: false, urlSafe: true });
+}
+
+export async function tonTreasuryAddress(): Promise<string | null> {
+  const key = await tonTreasuryKey();
+  return key ? tonAddress(key.publicKey) : null;
+}
+
+export async function newTonDepositKey(): Promise<TonKey & { address: string }> {
+  const mnemonic = await mnemonicNew(24);
+  const keys = await mnemonicToPrivateKey(mnemonic);
+  const publicKey = Buffer.from(keys.publicKey);
+  return { publicKey, secretKey: Buffer.from(keys.secretKey), address: tonAddress(publicKey) };
+}
+
+export function tonKeyFromSecret(secretKey: Uint8Array): TonKey {
+  const secret = Buffer.from(secretKey);
+  const pair = keyPairFromSeed(secret.subarray(0, 32));
+  return { publicKey: Buffer.from(pair.publicKey), secretKey: Buffer.from(pair.secretKey) };
+}
+
+export function packTonSecret(key: TonKey): Uint8Array {
+  return new Uint8Array(key.secretKey);
+}
+
+export async function tonUsdPrice(): Promise<number | null> {
+  const cached = priceCache.tonUsd;
+  if (cached && Date.now() - cached.at < 60_000) return cached.price;
+  try {
+    const response = await fetch("https://tonapi.io/v2/rates?tokens=ton&currencies=usd", { cache: "no-store" });
+    if (!response.ok) return cached?.price ?? null;
+    const body = (await response.json()) as { rates?: { TON?: { prices?: { USD?: number } } } };
+    const price = body.rates?.TON?.prices?.USD;
+    if (!price || !Number.isFinite(price) || price <= 0) return cached?.price ?? null;
+    priceCache.tonUsd = { price, at: Date.now() };
+    return price;
+  } catch {
+    return cached?.price ?? null;
+  }
+}
+
+export function usdToNano(usd: number, price: number): bigint {
+  const nano = BigInt(Math.round((usd / price) * 1_000_000_000));
+  return nano > BigInt(0) ? nano : BigInt(1);
+}
+
+export function nanoToTon(nano: bigint | number | string): number {
+  return Number(nano) / 1_000_000_000;
+}
+
+export function formatTonAmount(nano: bigint | number | string): string {
+  const ton = nanoToTon(nano);
+  return `${ton.toLocaleString("en-US", { maximumFractionDigits: 4 })} TON`;
+}
+
+export function tonPayUrl(address: string, nano: bigint, comment: string): string {
+  const params = new URLSearchParams({ amount: nano.toString(), text: comment });
+  return `ton://transfer/${address}?${params.toString()}`;
+}
+
+function commentCell(comment: string) {
+  return beginCell().storeUint(0, 32).storeStringTail(comment).endCell();
+}
+
+export async function readTonDeposit(address: string, expectedNano: bigint, notBefore: Date): Promise<{ signature: string; payer: string; nano: bigint } | null> {
+  const api = client();
+  const parsed = Address.parse(address);
+  let txs;
+  try {
+    txs = await api.getTransactions(parsed, { limit: 20, archival: true });
+  } catch {
+    txs = await api.getTransactions(parsed, { limit: 20 });
+  }
+  for (const tx of txs) {
+    const created = tx.now * 1000;
+    if (created + 60_000 < notBefore.getTime()) continue;
+    const message = tx.inMessage;
+    if (!message || message.info.type !== "internal") continue;
+    const value = message.info.value.coins;
+    if (value < expectedNano) continue;
+    const payer = message.info.src.toString({ bounceable: false, urlSafe: true });
+    const signature = tx.hash().toString("hex");
+    return { signature, payer, nano: value };
+  }
+  return null;
+}
+
+async function sendFromKey(key: TonKey, to: string, nano: bigint, comment: string, reserve: bigint): Promise<string | null> {
+  const api = client();
+  const wallet = api.open(tonWallet(key.publicKey));
+  const balance = await api.getBalance(wallet.address);
+  if (balance <= reserve) return null;
+  const send = nano > BigInt(0) ? nano : balance - reserve;
+  if (send <= BigInt(0) || balance < send + reserve) {
+    throw new Error("The TON wallet does not have enough balance for this transfer.");
+  }
+  const seqno = await wallet.getSeqno();
+  await wallet.sendTransfer({
+    seqno,
+    secretKey: key.secretKey,
+    sendMode: SendMode.PAY_GAS_SEPARATELY + SendMode.IGNORE_ERRORS,
+    messages: [
+      internal({
+        to: Address.parse(to),
+        value: send,
+        bounce: false,
+        body: commentCell(comment),
+      }),
+    ],
+  });
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    if ((await wallet.getSeqno()) > seqno) {
+      const txs = await api.getTransactions(wallet.address, { limit: 5 });
+      const hash = txs[0]?.hash().toString("hex");
+      if (hash) return hash;
+    }
+  }
+  throw new Error("The TON transfer was sent, but confirmation timed out.");
+}
+
+export async function sweepTonDeposit(secretKey: Uint8Array, comment: string): Promise<string | null> {
+  const treasury = await tonTreasuryAddress();
+  if (!treasury) throw new Error("TON treasury is not configured.");
+  return sendFromKey(tonKeyFromSecret(secretKey), treasury, BigInt(0), comment, FEE_RESERVE);
+}
+
+export async function refundTonDeposit(secretKey: Uint8Array, payer: string, nano: bigint, comment: string): Promise<string> {
+  const signature = await sendFromKey(tonKeyFromSecret(secretKey), payer, nano, comment, FEE_RESERVE);
+  if (!signature) throw new Error("The deposit wallet has no TON to refund.");
+  return signature;
+}
+
+export async function sendTonFromTreasury(to: string, nano: bigint, comment: string): Promise<string> {
+  const key = await tonTreasuryKey();
+  if (!key) throw new Error("TON treasury is not configured.");
+  const signature = await sendFromKey(key, to, nano, comment, FEE_RESERVE);
+  if (!signature) throw new Error("The TON treasury needs more TON to pay this duel.");
+  return signature;
+}
+
+export async function findTonTransfer(input: {
+  to: string;
+  nano: bigint;
+  comment: string;
+  notBefore: Date;
+}): Promise<string | null> {
+  const treasury = await tonTreasuryAddress();
+  if (!treasury) return null;
+  const api = client();
+  const treasuryAddress = Address.parse(treasury);
+  let txs;
+  try {
+    txs = await api.getTransactions(treasuryAddress, { limit: 30, archival: true });
+  } catch {
+    txs = await api.getTransactions(treasuryAddress, { limit: 30 });
+  }
+  for (const tx of txs) {
+    if (tx.now * 1000 + 60_000 < input.notBefore.getTime()) continue;
+    for (const message of tx.outMessages.values()) {
+      if (message.info.type !== "internal") continue;
+      if (message.info.dest.toString({ bounceable: false, urlSafe: true }) !== Address.parse(input.to).toString({ bounceable: false, urlSafe: true })) continue;
+      if (message.info.value.coins < input.nano) continue;
+      const body = message.body.beginParse();
+      const comment = body.remainingBits >= 32 && body.loadUint(32) === 0 ? body.loadStringTail() : "";
+      if (comment !== input.comment) continue;
+      return tx.hash().toString("hex");
+    }
+  }
+  return null;
+}
+
+export async function ensureTonTreasury(): Promise<string | null> {
+  if (!tonTreasuryConfigured()) return "Paid duels are not open yet. Practice and free duels still are.";
+  const address = await tonTreasuryAddress();
+  if (!address) return "Paid duels are not open yet. Practice and free duels still are.";
+  try {
+    const balance = await client().getBalance(Address.parse(address));
+    if (balance < FEE_RESERVE) return "The TON treasury needs a little TON for network fees.";
+  } catch {
+    return "TON is unavailable. Try a ranked duel again shortly.";
+  }
+  return null;
+}
