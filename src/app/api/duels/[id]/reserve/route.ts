@@ -15,7 +15,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const session = await readSession(request);
   if (!session) return Response.json({ error: "Sign in required" }, { status: 401 });
   if (session.guest || (!isTelegramUser(session.userKey) && !session.paymentWallet)) {
-    return Response.json({ error: isTelegramUser(session.userKey) ? "Sign in with Telegram to deposit the TON entry." : "Ranked duels need a connected wallet. Open CallDuel in Cherry to pay the entry." }, { status: 403 });
+    return Response.json({ error: isTelegramUser(session.userKey) ? "Sign in with Telegram to deposit the TON entry." : "Open CallDuel in Telegram or Cherry to play ranked." }, { status: 403 });
   }
   const body = (await request.json().catch(() => ({}))) as { ageConfirmed?: boolean };
   if (!body.ageConfirmed || !ageAttested(session)) {

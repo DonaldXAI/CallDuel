@@ -23,6 +23,29 @@ function client() {
   });
 }
 
+async function withTonRetry<T>(read: () => Promise<T>): Promise<T> {
+  let last: unknown;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      return await read();
+    } catch (error) {
+      last = error;
+      await new Promise((resolve) => setTimeout(resolve, 350 * (attempt + 1)));
+    }
+  }
+  throw last;
+}
+
+async function tonTransactions(address: Address, limit: number) {
+  return withTonRetry(async () => {
+    try {
+      return await client().getTransactions(address, { limit, archival: true });
+    } catch {
+      return await client().getTransactions(address, { limit });
+    }
+  });
+}
+
 export function tonTreasuryConfigured(): boolean {
   return Boolean(process.env.TON_TREASURY_MNEMONIC?.trim());
 }
@@ -77,7 +100,7 @@ async function resolveTonTreasury(): Promise<ResolvedTreasury | null> {
   let lookedUp = false;
   for (const candidate of candidates) {
     try {
-      const balance = await client().getBalance(Address.parse(candidate.address));
+      const balance = await withTonRetry(() => client().getBalance(Address.parse(candidate.address)));
       lookedUp = true;
       if (balance > bestBalance) {
         best = candidate;
@@ -198,14 +221,8 @@ function commentCell(comment: string) {
 const DUST_NANO = toNano("0.01");
 
 export async function readTonIncoming(address: string, notBefore: Date): Promise<{ signature: string; payer: string; nano: bigint } | null> {
-  const api = client();
   const parsed = Address.parse(address);
-  let txs;
-  try {
-    txs = await api.getTransactions(parsed, { limit: 20, archival: true });
-  } catch {
-    txs = await api.getTransactions(parsed, { limit: 20 });
-  }
+  const txs = await tonTransactions(parsed, 20);
   let total = BigInt(0);
   let best = BigInt(0);
   let payer = "";
@@ -249,7 +266,7 @@ async function sendFromKey(
 ): Promise<string | null> {
   const api = client();
   const wallet = api.open(contract);
-  const balance = await api.getBalance(wallet.address);
+  const balance = await withTonRetry(() => api.getBalance(wallet.address));
   if (balance <= reserve) return null;
   const send = nano > BigInt(0) ? nano : balance - reserve;
   if (send <= BigInt(0) || balance < send + reserve) {
@@ -309,14 +326,8 @@ export async function findTonTransfer(input: {
 }): Promise<string | null> {
   const treasury = await tonTreasuryAddress();
   if (!treasury) return null;
-  const api = client();
   const treasuryAddress = Address.parse(treasury);
-  let txs;
-  try {
-    txs = await api.getTransactions(treasuryAddress, { limit: 30, archival: true });
-  } catch {
-    txs = await api.getTransactions(treasuryAddress, { limit: 30 });
-  }
+  const txs = await tonTransactions(treasuryAddress, 30);
   for (const tx of txs) {
     if (tx.now * 1000 + 60_000 < input.notBefore.getTime()) continue;
     for (const message of tx.outMessages.values()) {
@@ -337,7 +348,7 @@ export async function ensureTonTreasury(): Promise<string | null> {
   const address = await tonTreasuryAddress();
   if (!address) return "Paid duels are not open yet. Practice and free duels still are.";
   try {
-    const balance = await client().getBalance(Address.parse(address));
+    const balance = await withTonRetry(() => client().getBalance(Address.parse(address)));
     if (balance < FEE_RESERVE) return "The TON treasury needs a little TON for network fees.";
   } catch {
     return "TON is unavailable. Try a ranked duel again shortly.";

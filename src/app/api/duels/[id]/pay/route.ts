@@ -28,7 +28,12 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       if (!(await takeLimit(`sol-deposit:${session.userKey}`, 400, 10 * 60 * 1000))) {
       return Response.json({ error: "Too many deposit checks. Try again shortly." }, { status: 429 });
     }
-    const accepted = await acceptCreatorDeposit(session, duel);
+    let accepted;
+    try {
+      accepted = await acceptCreatorDeposit(session, duel);
+    } catch {
+      return Response.json({ pending: true, notice: "Checking the TON deposit. Leave this screen open." });
+    }
     if ("pending" in accepted) return Response.json({ pending: true, notice: "notice" in accepted ? accepted.notice : undefined });
     if ("error" in accepted) return Response.json({ error: accepted.error }, { status: accepted.status });
     return Response.json({ duel: accepted.duel ? await duelCard(accepted.duel, session.userKey) : null });

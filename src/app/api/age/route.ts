@@ -9,7 +9,7 @@ export async function POST(request: Request) {
   if (blocked) return blocked;
   const session = await readSession(request);
   if (!session) return Response.json({ error: "Sign in required" }, { status: 401 });
-  if (session.guest) return Response.json({ error: "Ranked duels open inside Cherry." }, { status: 403 });
+  if (session.guest) return Response.json({ error: "Open CallDuel in Telegram or Cherry to play ranked." }, { status: 403 });
   const body = (await request.json().catch(() => ({}))) as { confirmed?: boolean };
   if (!body.confirmed) return Response.json({ error: "Confirm you are 18 or older before a paid duel." }, { status: 403 });
   await sql(`update users set age_attested_at = now(), updated_at = now() where user_key = $1`, [session.userKey]);

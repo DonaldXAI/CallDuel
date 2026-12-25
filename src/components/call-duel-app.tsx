@@ -998,6 +998,8 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
           streak={streak}
           tick={nowTick}
           inTelegram={inTelegram}
+          ageOk={ageOk}
+          onAge={setAgeOk}
           onDeposit={() => void showDeposit(active).catch((e) => setNotice(e.message))}
           onPlay={() => setScreen("play")}
           onAccept={() => void join(active).catch((e) => setNotice(e.message))}
@@ -1032,6 +1034,10 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
         <section className="rise flex flex-col gap-3">
           <SectionLabel>Find players</SectionLabel>
           <p className="text-sm text-muted-foreground">These players are waiting for a duel in CallDuel. Free duels can be joined directly. Ranked players are matched at the same {inTelegram ? "TON" : "$RHIVE"} entry.</p>
+          <label className="flex min-h-11 items-center gap-2 text-sm">
+            <input type="checkbox" className="size-5 accent-lime" checked={ageOk} onChange={(e) => setAgeOk(e.target.checked)} />
+            {copy.age}
+          </label>
           <div className="grid grid-cols-2 gap-2">
             <button type="button" className="cta-lime min-h-11 text-xs font-bold" onClick={() => { setMode("ranked"); setScreen("home"); }}>Ranked entry</button>
             <button type="button" className="glass min-h-11 text-xs font-bold text-cyan" onClick={openGroup}>Join group</button>
@@ -1466,6 +1472,8 @@ function DuelPanel({
   streak,
   tick,
   inTelegram,
+  ageOk,
+  onAge,
   onDeposit,
   onPlay,
   onAccept,
@@ -1481,6 +1489,8 @@ function DuelPanel({
   streak: number;
   tick: number;
   inTelegram: boolean;
+  ageOk: boolean;
+  onAge: (next: boolean) => void;
   onDeposit: () => void;
   onPlay: () => void;
   onAccept: () => void;
@@ -1549,7 +1559,13 @@ function DuelPanel({
       )}
 
       {!participant && duel.status === "open" && duel.entryAmountRhive > 0 && !duel.youReserved && (
-        <button type="button" className="cta-lime min-h-12 font-display text-sm font-bold tracking-[0.14em]" onClick={onAccept}>Join this duel</button>
+        <>
+          <label className="flex min-h-11 items-center gap-2 text-sm">
+            <input type="checkbox" className="size-5 accent-lime" checked={ageOk} onChange={(e) => onAge(e.target.checked)} />
+            {copy.age}
+          </label>
+          <button type="button" className="cta-lime min-h-12 font-display text-sm font-bold tracking-[0.14em]" onClick={onAccept}>Join this duel</button>
+        </>
       )}
       {canAccept && (
         <button type="button" className="cta-lime min-h-12 font-display text-sm font-bold tracking-[0.14em]" onClick={onAccept}>{copy.accept}</button>

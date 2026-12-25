@@ -82,7 +82,7 @@ export async function POST(request: Request) {
     if (session.guest || (!isTelegramUser(session.userKey) && !session.paymentWallet)) {
       const error = isTelegramUser(session.userKey)
         ? "Sign in with Telegram to pay the TON entry."
-        : "Ranked duels need a connected wallet. Open CallDuel in Cherry to pay the entry.";
+        : "Open CallDuel in Telegram or Cherry to play ranked.";
       return Response.json({ error }, { status: 403 });
     }
     if (!body.ageConfirmed || !ageAttested(session)) {
