@@ -668,7 +668,7 @@ async function pairPlayedToday(creatorKey: string, opponentKey: string) {
   return Number(recent[0]?.count ?? 0) >= 1;
 }
 
-export async function reserveRankedMatch(user: SessionUser, entryAmountRhive: number, netHash: string | null, gameType: GameType | "all" = "all", stakeAsset: StakeAsset = "rhive") {
+export async function reserveRankedMatch(user: SessionUser, entryAmountRhive: number, _netHash: string | null, gameType: GameType | "all" = "all", stakeAsset: StakeAsset = "rhive") {
   await expireStaleDuels();
   if ((await rankedPlayedToday(user.userKey)) >= 8) {
     return { error: "This account already played eight ranked duels today." };
@@ -708,7 +708,6 @@ export async function reserveRankedMatch(user: SessionUser, entryAmountRhive: nu
   const eligible: DuelRow[] = [];
   for (const duel of candidates) {
     if (wallet && duel.creator_wallet && wallet === duel.creator_wallet) continue;
-    if (netHash && duel.creator_net && netHash === duel.creator_net) continue;
     if (await pairPlayedToday(duel.creator_key, user.userKey)) continue;
     if ((await rankedPlayedToday(duel.creator_key)) >= 8) continue;
     eligible.push(duel);
@@ -731,6 +730,46 @@ export async function reserveRankedMatch(user: SessionUser, entryAmountRhive: nu
   return { error: "No ranked match is waiting at that entry. Create one and wait for an opponent." };
 }
 
+export async function reserveRankedDuel(user: SessionUser, duelId: string) {
+  await expireStaleDuels();
+  if ((await rankedPlayedToday(user.userKey)) >= 8) {
+    return { error: "This account already played eight ranked duels today." };
+  }
+  const duel = await getDuel(duelId);
+  if (!duel || duel.status !== "open" || rankedEntry(duel) <= 0) {
+    return { error: "That ranked duel is no longer waiting." };
+  }
+  if (duel.creator_key === user.userKey) return { error: "You cannot join your own duel." };
+  if (!samePlatform(duel.creator_key, user.userKey)) return { error: "That duel is not open in this app." };
+  if (duel.reserved_by === user.userKey && duel.reserved_until && new Date(duel.reserved_until).getTime() > Date.now()) {
+    return { duel };
+  }
+  if (await rankedBusy(user.userKey, duel.id)) {
+    return { error: "Finish or cancel your current ranked duel before finding another." };
+  }
+  const wallet = user.paymentWallet ?? user.wallet;
+  if (wallet && duel.creator_wallet && wallet === duel.creator_wallet) {
+    return { error: "The same wallet cannot play both sides of a duel." };
+  }
+  if (await pairPlayedToday(duel.creator_key, user.userKey)) {
+    return { error: "These two accounts already played a ranked duel today." };
+  }
+  if ((await rankedPlayedToday(duel.creator_key)) >= 8) {
+    return { error: "That player already played eight ranked duels today." };
+  }
+  const claimed = await sql<DuelRow>(
+    `update duels
+        set reserved_by = $2, reserved_until = now() + ($3::text)::interval, updated_at = now()
+      where id = $1
+        and status = 'open'
+        and (reserved_until is null or reserved_until < now() or reserved_by = $2)
+      returning *`,
+    [duel.id, user.userKey, playPlatform(user.userKey) === "telegram" ? "15 minutes" : "3 minutes"],
+  );
+  if (!claimed[0]) return { error: "Someone else is already joining this duel." };
+  return { duel: claimed[0] };
+}
+
 export async function joinDuel(id: string, user: SessionUser, signature: string | null, netHash: string | null, payerWallet?: string | null) {
   await expireStaleDuels();
   const duel = await getDuel(id);
@@ -742,9 +781,6 @@ export async function joinDuel(id: string, user: SessionUser, signature: string 
     return { error: "The same wallet cannot play both sides of a duel." };
   }
   if (rankedEntry(duel) > 0) {
-    if (duel.creator_net && netHash && duel.creator_net === netHash) {
-      return { error: "Ranked duels cannot be joined from the same network as the creator." };
-    }
     if (await pairPlayedToday(duel.creator_key, user.userKey)) {
       return { error: "These two accounts already played a ranked duel today." };
     }
@@ -752,7 +788,7 @@ export async function joinDuel(id: string, user: SessionUser, signature: string 
       return { error: "This account already played eight ranked duels today." };
     }
     const reserved = duel.reserved_by === user.userKey && duel.reserved_until && new Date(duel.reserved_until).getTime() > Date.now();
-    if (!reserved) return { error: "Ranked duels are matched automatically. Use Find match." };
+    if (!reserved) return { error: "Join this ranked duel, or use Find match." };
   }
   const stake = rankedEntry(duel);
   if (stake > 0 && !signature) return { error: "This duel needs an entry payment." };

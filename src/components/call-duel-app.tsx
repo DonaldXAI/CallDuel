@@ -669,7 +669,35 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
   async function join(duel: DuelView) {
     setNotice(null);
     if (duel.entryAmountRhive > 0) {
-      setNotice("Ranked duels are matched automatically. Use Find match.");
+      if (!ageOk) {
+        setNotice(copy.age);
+        return;
+      }
+      await api("/api/age", { method: "POST", body: JSON.stringify({ confirmed: true }) });
+      const body = await api<{
+        duel: DuelView;
+        payment: { treasury: string; mint?: string; amountRhive: number; baseUnits: string; stakeAsset?: StakeAsset; decimals?: number; deposit?: boolean; memo?: string; payUrl?: string; qr?: string; tonAmount?: string };
+      }>(`/api/duels/${duel.id}/reserve`, {
+        method: "POST",
+        body: JSON.stringify({ ageConfirmed: true }),
+      });
+      setPayNotice(null);
+      setPay({
+        duelId: body.duel.id,
+        kind: "join",
+        treasury: body.payment.treasury,
+        amountRhive: body.payment.amountRhive,
+        mint: body.payment.mint || tokenMint,
+        decimals: body.payment.decimals ?? tokenDecimals,
+        baseUnits: body.payment.baseUnits,
+        stakeAsset: body.payment.stakeAsset ?? (inTelegram ? "ton" : "rhive"),
+        deposit: body.payment.deposit,
+        memo: body.payment.memo,
+        payUrl: body.payment.payUrl,
+        qr: body.payment.qr,
+        tonAmount: body.payment.tonAmount,
+      });
+      adoptDuel(body.duel);
       return;
     }
     const body = await api<{ duel: DuelView }>(`/api/duels/${duel.id}/join`, { method: "POST", body: JSON.stringify({}) });
@@ -713,11 +741,15 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
     const check = async () => {
       try {
         const path = pay.kind === "join" ? `/api/duels/${pay.duelId}/join` : `/api/duels/${pay.duelId}/pay`;
-        const body = await api<{ pending?: boolean; duel: DuelView | null }>(path, {
+        const body = await api<{ pending?: boolean; notice?: string; duel: DuelView | null }>(path, {
           method: "POST",
           body: JSON.stringify({ ageConfirmed: true }),
         });
-        if (stopped || body.pending || !body.duel) return;
+        if (stopped) return;
+        if (body.pending || !body.duel) {
+          if (body.notice) setPayNotice(body.notice);
+          return;
+        }
         setPay(null);
         setPayNotice(null);
         adoptDuel(body.duel);
@@ -1015,12 +1047,6 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
                 type="button"
                 className="glass min-h-11 px-3 text-xs font-bold text-cyan"
                 onClick={() => {
-                  if (player.ranked) {
-                    setMode("ranked");
-                    setEntryAmount(String(player.entryAmount));
-                    void findMatch(player.entryAmount).catch((e) => setNotice(e.message));
-                    return;
-                  }
                   void api<{ duel: DuelView }>(`/api/duels/${player.duelId}`)
                     .then((body) => join(body.duel))
                     .catch((e: unknown) => setNotice(e instanceof Error ? e.message : "Could not join"));
@@ -1260,8 +1286,9 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
       )}
 
       {pay && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-3 sm:items-center">
-          <div className="glass w-full max-w-[400px] p-4">
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-black/70 p-3">
+          <div className="mx-auto flex min-h-full w-full max-w-[400px] items-end sm:items-center">
+          <div className="glass max-h-[min(100%,calc(var(--app-height,100dvh)-1.5rem))] w-full overflow-y-auto overscroll-contain p-4">
             <h2 className="font-display text-lg font-bold">{pay.deposit ? `Deposit the ${pay.stakeAsset === "ton" ? "TON" : "SOL"} entry` : copy.confirmTitle}</h2>
             <p className="mt-2 text-sm text-muted-foreground">{pay.deposit ? `Send the ${pay.stakeAsset === "ton" ? "TON amount" : "exact SOL amount"} to this duel deposit address. The app checks for the deposit and opens the duel when it arrives. The paying wallet receives the refund or the prize.` : copy.confirmBody}</p>
             {pay.deposit && pay.qr && (
@@ -1281,7 +1308,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
                 {pay.payUrl && <a className="inline-flex min-h-11 items-center text-sm text-cyan" href={pay.payUrl}>{pay.stakeAsset === "ton" ? "Open in a TON wallet" : "Open in a Solana wallet"}</a>}
               </div>
             )}
-            <p className="mt-2 text-xs text-muted-foreground">{pay.deposit ? pay.stakeAsset === "ton" ? `Send ${pay.tonAmount ?? "the TON amount"} for this ${formatStake(pay.amountRhive, "ton")} entry.` : `Send exactly ${formatStake(pay.amountRhive, "sol")} to this address.` : `You need ${rhive(pay.amountRhive)} and a small amount of SOL for the network fee.`}</p>
+            <p className="mt-2 text-xs text-muted-foreground">{pay.deposit ? pay.stakeAsset === "ton" ? `Send exactly ${pay.tonAmount ?? "the TON amount"} for this ${formatStake(pay.amountRhive, "ton")} entry. A smaller amount stays waiting until the rest arrives.` : `Send exactly ${formatStake(pay.amountRhive, "sol")} to this address.` : `You need ${rhive(pay.amountRhive)} and a small amount of SOL for the network fee.`}</p>
             {payNotice && <p role="status" className="mt-2 text-sm">{payNotice}</p>}
             {pay.deposit && !payNotice && <p role="status" className="mt-2 text-sm">Waiting for the {pay.stakeAsset === "ton" ? "TON" : "SOL"} deposit.</p>}
             <div className="mt-4 grid gap-2">
@@ -1294,6 +1321,7 @@ export function CallDuelApp({ initialDuelId }: { initialDuelId?: string }) {
                 {copy.back}
               </button>
             </div>
+          </div>
           </div>
         </div>
       )}
@@ -1520,8 +1548,8 @@ function DuelPanel({
         <button type="button" className="cta-lime min-h-12 font-display text-sm font-bold tracking-[0.14em]" onClick={onDeposit}>Show deposit address</button>
       )}
 
-      {!participant && duel.status === "open" && duel.entryAmountRhive > 0 && (
-        <p className="text-sm text-muted-foreground">Ranked duels are matched automatically. Use Find match.</p>
+      {!participant && duel.status === "open" && duel.entryAmountRhive > 0 && !duel.youReserved && (
+        <button type="button" className="cta-lime min-h-12 font-display text-sm font-bold tracking-[0.14em]" onClick={onAccept}>Join this duel</button>
       )}
       {canAccept && (
         <button type="button" className="cta-lime min-h-12 font-display text-sm font-bold tracking-[0.14em]" onClick={onAccept}>{copy.accept}</button>

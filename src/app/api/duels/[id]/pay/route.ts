@@ -29,7 +29,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       return Response.json({ error: "Too many deposit checks. Try again shortly." }, { status: 429 });
     }
     const accepted = await acceptCreatorDeposit(session, duel);
-    if ("pending" in accepted) return Response.json({ pending: true });
+    if ("pending" in accepted) return Response.json({ pending: true, notice: "notice" in accepted ? accepted.notice : undefined });
     if ("error" in accepted) return Response.json({ error: accepted.error }, { status: accepted.status });
     return Response.json({ duel: accepted.duel ? await duelCard(accepted.duel, session.userKey) : null });
   }

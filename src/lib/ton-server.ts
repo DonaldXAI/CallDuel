@@ -172,8 +172,18 @@ export function nanoToTon(nano: bigint | number | string): number {
 }
 
 export function formatTonAmount(nano: bigint | number | string): string {
-  const ton = nanoToTon(nano);
-  return `${ton.toLocaleString("en-US", { maximumFractionDigits: 4 })} TON`;
+  const value = typeof nano === "bigint" ? nano : BigInt(Math.round(Number(nano)));
+  const whole = value / BigInt(1_000_000_000);
+  const fraction = (value % BigInt(1_000_000_000)).toString().padStart(9, "0").replace(/0+$/, "");
+  return `${fraction ? `${whole}.${fraction}` : whole.toString()} TON`;
+}
+
+export function sameTonAddress(left: string, right: string): boolean {
+  try {
+    return Address.parse(left).toRawString() === Address.parse(right).toRawString();
+  } catch {
+    return false;
+  }
 }
 
 export function tonPayUrl(address: string, nano: bigint, comment: string): string {
@@ -185,7 +195,9 @@ function commentCell(comment: string) {
   return beginCell().storeUint(0, 32).storeStringTail(comment).endCell();
 }
 
-export async function readTonDeposit(address: string, expectedNano: bigint, notBefore: Date): Promise<{ signature: string; payer: string; nano: bigint } | null> {
+const DUST_NANO = toNano("0.01");
+
+export async function readTonIncoming(address: string, notBefore: Date): Promise<{ signature: string; payer: string; nano: bigint } | null> {
   const api = client();
   const parsed = Address.parse(address);
   let txs;
@@ -194,18 +206,37 @@ export async function readTonDeposit(address: string, expectedNano: bigint, notB
   } catch {
     txs = await api.getTransactions(parsed, { limit: 20 });
   }
+  let total = BigInt(0);
+  let best = BigInt(0);
+  let payer = "";
+  let signature = "";
+  let latest = 0;
   for (const tx of txs) {
     const created = tx.now * 1000;
     if (created + 60_000 < notBefore.getTime()) continue;
     const message = tx.inMessage;
-    if (!message || message.info.type !== "internal") continue;
+    if (!message || message.info.type !== "internal" || message.info.bounced) continue;
     const value = message.info.value.coins;
-    if (value < expectedNano) continue;
-    const payer = message.info.src.toString({ bounceable: false, urlSafe: true });
-    const signature = tx.hash().toString("hex");
-    return { signature, payer, nano: value };
+    if (value <= BigInt(0)) continue;
+    total += value;
+    const src = message.info.src.toString({ bounceable: false, urlSafe: true });
+    if (value > best) {
+      best = value;
+      payer = src;
+    }
+    if (tx.now >= latest) {
+      latest = tx.now;
+      signature = tx.hash().toString("hex");
+    }
   }
-  return null;
+  if (total < DUST_NANO || !payer || !signature) return null;
+  return { signature, payer, nano: total };
+}
+
+export async function readTonDeposit(address: string, expectedNano: bigint, notBefore: Date): Promise<{ signature: string; payer: string; nano: bigint } | null> {
+  const incoming = await readTonIncoming(address, notBefore);
+  if (!incoming || incoming.nano < expectedNano) return null;
+  return incoming;
 }
 
 async function sendFromKey(

@@ -34,7 +34,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   if (stake > 0) {
     const reserved = duel.reserved_by === session.userKey && duel.reserved_until && new Date(duel.reserved_until).getTime() > Date.now();
     if (!reserved) {
-      return Response.json({ error: "Ranked duels are matched automatically. Use Find match." }, { status: 409 });
+      return Response.json({ error: "Join this ranked duel, or use Find match." }, { status: 409 });
     }
     if (session.guest) return Response.json({ error: "Paid duels need a signed-in wallet." }, { status: 403 });
     if (!body.ageConfirmed || !ageAttested(session)) {
@@ -45,7 +45,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
         return Response.json({ error: "Too many deposit checks. Try again shortly." }, { status: 429 });
       }
       const accepted = await acceptOpponentDeposit(session, duel, await hashNetwork(requestAddress(request)));
-      if ("pending" in accepted) return Response.json({ pending: true });
+      if ("pending" in accepted) return Response.json({ pending: true, notice: "notice" in accepted ? accepted.notice : undefined });
       if ("error" in accepted) return Response.json({ error: accepted.error }, { status: accepted.status });
       return Response.json({ duel: accepted.duel ? await duelCard(accepted.duel, session.userKey) : null });
     }

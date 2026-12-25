@@ -13,9 +13,12 @@ import {
   newTonDepositKey,
   packTonSecret,
   readTonDeposit,
+  readTonIncoming,
   refundTonDeposit,
+  sameTonAddress,
   sweepTonDeposit,
   tonPayUrl,
+  tonTreasuryAddress,
   tonTreasuryConfigured,
   tonUsdPrice,
   usdToNano,
@@ -146,6 +149,15 @@ export async function tonDepositNano(duelId: string, role: DepositRole, userKey:
   return BigInt(row.amount_lamports);
 }
 
+async function shortTonNotice(duel: DuelRow, role: DepositRole, userKey: string) {
+  const row = await depositRow(duel.id, role, userKey);
+  if (!row || row.chain !== "ton") return null;
+  const incoming = await readTonIncoming(row.address, new Date(duel.created_at));
+  const expected = BigInt(row.amount_lamports);
+  if (!incoming || incoming.nano >= expected) return null;
+  return `Received ${formatTonAmount(incoming.nano)}, but this entry needs ${formatTonAmount(expected)}. Send the rest to the same address.`;
+}
+
 function depositChain(row: DepositRow | null, duel: DuelRow): "sol" | "ton" {
   if (row?.chain === "ton" || duelStakeAsset(duel) === "ton") return "ton";
   return "sol";
@@ -157,6 +169,7 @@ function usdCents(amount: number): bigint {
 
 async function takeDeposit(duel: DuelRow, role: DepositRole, userKey: string) {
   const row = await depositRow(duel.id, role, userKey);
+  if (row?.status === "refunded") return null;
   if (row?.pay_sig && row.payer && row.status !== "refunded") {
     return { signature: row.pay_sig, payer: row.payer, lamports: 0, row, legacy: false };
   }
@@ -247,13 +260,42 @@ export async function reclaimSolDeposit(duel: DuelRow, role: DepositRole, userKe
   await reclaimTelegramDeposit(duel, role, userKey);
 }
 
+async function refundShortTonDeposit(duel: DuelRow, role: DepositRole, owner: string) {
+  const row = await depositRow(duel.id, role, owner);
+  if (!row || row.chain !== "ton" || row.status === "refunded" || row.sweep_sig) return;
+  const incoming = await readTonIncoming(row.address, new Date(duel.created_at));
+  if (!incoming || incoming.nano >= BigInt(row.amount_lamports)) return;
+  try {
+    const secret = await decryptSecret(row.secret_enc);
+    await refundTonDeposit(secret, incoming.payer, incoming.nano, `callduel:refund:${duel.id}:${role}`);
+    await sql(
+      `update telegram_deposits set status = 'refunded', payer = $4, pay_sig = $5
+        where duel_id = $1 and role = $2 and user_key = $3`,
+      [duel.id, role, owner, incoming.payer, incoming.signature],
+    );
+  } catch {
+    await queueOrphanRefund({
+      signature: incoming.signature,
+      duelId: duel.id,
+      wallet: incoming.payer,
+      amountRhive: Number(incoming.nano),
+      stakeAsset: "ton",
+    });
+  }
+}
+
 export async function reclaimTelegramDeposit(duel: DuelRow, role: DepositRole, userKey?: string) {
   const asset = duelStakeAsset(duel);
   if ((asset !== "sol" && asset !== "ton") || rankedEntry(duel) <= 0) return;
   const owner = userKey ?? (role === "creator" ? duel.creator_key : duel.reserved_by);
   if (!owner) return;
+  const existing = await depositRow(duel.id, role, owner);
+  if (existing?.status === "refunded") return;
   const found = await takeDeposit(duel, role, owner);
-  if (!found) return;
+  if (!found) {
+    if (asset === "ton") await refundShortTonDeposit(duel, role, owner);
+    return;
+  }
   const refundAmount = asset === "ton" ? Number(found.row?.amount_lamports ?? found.lamports) : rankedEntry(duel);
   if (found.legacy || found.row?.sweep_sig) {
     await queueOrphanRefund({
@@ -307,7 +349,15 @@ export async function acceptCreatorDeposit(session: SessionUser, duel: DuelRow) 
     return { error: "This duel is not waiting for your deposit.", status: 409 as const };
   }
   const found = await takeDeposit(duel, "creator", session.userKey);
-  if (!found) return { pending: true as const };
+  if (!found) {
+    const notice = asset === "ton" ? await shortTonNotice(duel, "creator", session.userKey) : null;
+    return notice ? { pending: true as const, notice } : { pending: true as const };
+  }
+  const treasury = asset === "ton" ? await tonTreasuryAddress() : null;
+  if (treasury && sameTonAddress(found.payer, treasury)) {
+    await reclaimTelegramDeposit(duel, "creator", session.userKey);
+    return { error: "Pay this entry from your own TON wallet. The treasury wallet cannot enter a duel. The deposit is being refunded.", status: 409 as const };
+  }
   await recordSpend({
     signature: found.signature,
     userKey: session.userKey,
@@ -334,11 +384,19 @@ export async function acceptOpponentDeposit(session: SessionUser, duel: DuelRow,
   const reserved = duel.reserved_by === session.userKey && duel.reserved_until && new Date(duel.reserved_until).getTime() > Date.now();
   const asset = duelStakeAsset(duel);
   if (!reserved || duel.status !== "open" || (asset !== "sol" && asset !== "ton")) {
-    return { error: "Ranked duels are matched automatically. Use Find match.", status: 409 as const };
+    return { error: "Join this ranked duel, or use Find match.", status: 409 as const };
   }
   const found = await takeDeposit(duel, "opponent", session.userKey);
-  if (!found) return { pending: true as const };
-  if (duel.creator_wallet && found.payer === duel.creator_wallet) {
+  if (!found) {
+    const notice = asset === "ton" ? await shortTonNotice(duel, "opponent", session.userKey) : null;
+    return notice ? { pending: true as const, notice } : { pending: true as const };
+  }
+  const treasury = asset === "ton" ? await tonTreasuryAddress() : null;
+  if (treasury && sameTonAddress(found.payer, treasury)) {
+    await reclaimTelegramDeposit(duel, "opponent", session.userKey);
+    return { error: "Pay this entry from your own TON wallet. The treasury wallet cannot enter a duel. The deposit is being refunded.", status: 409 as const };
+  }
+  if (duel.creator_wallet && (found.payer === duel.creator_wallet || sameTonAddress(found.payer, duel.creator_wallet))) {
     await reclaimTelegramDeposit(duel, "opponent", session.userKey);
     return { error: "The same wallet cannot play both sides of a duel. The deposit is being refunded.", status: 409 as const };
   }
